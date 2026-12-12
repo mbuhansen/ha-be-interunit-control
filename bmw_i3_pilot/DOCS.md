@@ -1,0 +1,44 @@
+# BMW i3 Battery Pilot
+
+Watches BMW i3 packs run by Battery-Emulator over MQTT. It works out the usable capacity of each pack and counts the
+stored energy. It also shows when a pack needs balancing and picks a window for it.
+
+## Before you start
+
+- The Mosquitto broker add-on must run, and every emulator (packs and controller) must publish to it.
+- Predbat is optional. The balancing window uses `predbat.rates` and `predbat.soc_kw_best`.
+
+## First start
+
+1. Start the add-on and open **BMW i3 Pilot** in the sidebar.
+2. Under **Settings → Emulators**, check that each pack has the role *Pack* and the right name, and that the
+   controller has the role *Controller*.
+3. Restart Home Assistant once. **BMW i3 Battery Pilot** then shows as discovered under Settings → Devices & services.
+   Add it.
+
+## Pages
+
+- **Overview**: stored energy, capacity online and missing, the controller, and one card per pack.
+- **Cells**: highest and lowest cell voltage, cell delta and SoC for the last 6–48 hours. Grey areas are periods when
+  the pack slept (balancing). Its values are frozen then and are not used. The dots are the daily delta near full.
+- **Balancing**: the auto switch, the plan and its window over Predbat's price and SoC forecast, and the running
+  session. Also the rejoin state, the need per pack with buttons, and the history.
+- **Settings**: thresholds and emulator roles.
+- **Log**: what the pilot did and saw.
+
+## Automatic balancing
+
+It is off by default. When off, the pilot only shows the plan and logs "would start". When on, the pilot does this:
+
+- It starts a balancing when the window opens and the pack is at least 95 % full.
+- It stops the balancing after the set hours (12 by default).
+- It stops early when the hour is expensive and the stored energy is down to the reserve.
+- After 10 minutes of a pack waiting to reconnect, it runs the rejoin assist.
+
+**Abort all** stops a balancing and the rejoin assist, and lets every pack in again (RESUME).
+
+## Predbat
+
+When the stored energy has matched the inverter for a few days, point Predbat's `soc_kw` at
+`sensor.bmw_i3_battery_pilot_stored_energy`. You can also point `soc_max` at
+`sensor.bmw_i3_battery_pilot_usable_capacity_online`.

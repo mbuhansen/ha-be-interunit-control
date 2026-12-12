@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BMW i3 Battery Pilot</title>
+<link rel="stylesheet" href="static/style.css">
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 4h-1V2h-6v2H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm-3 14h-2v-2h2v2zm0-4h-2V9h2v5z"/></svg>
+      <span>BMW i3 Battery Pilot</span>
+    </div>
+    <nav id="tabs" role="tablist"></nav>
+    <div id="conn" class="conn" role="status"></div>
+  </header>
+  <main id="view" aria-live="polite"></main>
+  <div id="toast" class="toast" role="alert" hidden></div>
+  <div id="tip" class="tip" hidden></div>
+</div>
+<script src="static/app.js"></script>
+</body>
+</html>
