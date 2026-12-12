@@ -20,6 +20,10 @@ from .settings import Settings
 DIRECTION_W = 300.0  # below this the direction is not clear enough to act on
 FLIP_S = 120.0  # the direction has to stay reversed this long before it counts
 VERIFY_S = 600.0  # after RESUME the packs have this long to join
+VERIFY_MIN_S = 90.0  # and must look joined this long (the engine needs 60 s to call a pack waiting again)
+KEPT_IDLE_S = 600.0  # the packs left in carry no current this long: the load is not on them, give up
+CONTROLLER_GONE_S = 120.0
+CARRY_A = 0.3  # a pack carrying at least this is on the DC link
 
 
 @dataclass
@@ -30,6 +34,7 @@ class PackView:
     joined: bool
     faulted: bool
     sleeping: bool
+    current: float | None = None
 
 
 @dataclass
@@ -37,9 +42,10 @@ class Command:
     topic: str
     command: str  # PAUSE, RESUME, STOP, STARTBALANCING, STOPBALANCING
     payload: str = "PRESS"
+    at: float = 0.0  # when it was queued
 
-    def to_dict(self) -> dict[str, str]:
-        return {"topic": self.topic, "command": self.command, "payload": self.payload}
+    def to_dict(self) -> dict[str, Any]:
+        return {"topic": self.topic, "command": self.command, "payload": self.payload, "at": self.at}
 
 
 def restore_all(packs: list[PackView], controller: str | None) -> list[Command]:
@@ -63,6 +69,8 @@ class Rejoin:
         self.started: float | None = s.get("started")
         self.phase_at: float | None = s.get("phase_at")
         self.flip_since: float | None = None
+        self.kept_idle_since: float | None = None
+        self.controller_gone_since: float | None = None
         self.result: str | None = s.get("result")
         self.result_at: float | None = s.get("result_at")
 
@@ -85,6 +93,7 @@ class Rejoin:
     def _finish(self, result: str, now: float) -> None:
         self.phase, self.pack, self.isolated, self.direction = "idle", None, [], None
         self.started = self.phase_at = self.flip_since = None
+        self.kept_idle_since = self.controller_gone_since = None
         self.result, self.result_at = result, now
 
     def start(self, pack: str, packs: list[PackView], controller: str | None, controller_online: bool, now: float) -> str | None:
@@ -119,6 +128,7 @@ class Rejoin:
         controller_power: float | None,
         now: float,
         settings: Settings,
+        controller_online: bool = True,
     ) -> tuple[list[str], list[Command]]:
         """One look at the situation. Returns messages and the commands to send."""
         if not self.active or self.pack is None or self.started is None:
@@ -132,6 +142,12 @@ class Rejoin:
             return [f"rejoin assist gave up after {settings.rejoin_timeout_h:.0f} h"], self.abort("timeout", packs, controller, now)
         if any(p.faulted for p in packs):
             return ["rejoin assist stopped: a pack reports a fault"], self.abort("a pack reports a fault", packs, controller, now)
+        if controller_online:
+            self.controller_gone_since = None
+        else:
+            self.controller_gone_since = self.controller_gone_since or now
+            if now - self.controller_gone_since >= CONTROLLER_GONE_S:
+                return ["rejoin assist stopped: the controller is offline"], self.abort("the controller is offline", packs, controller, now)
 
         voltages = [p.voltage for p in others if p.voltage is not None]
         if target.voltage is None or not voltages:
@@ -166,6 +182,12 @@ class Rejoin:
             kept = [p for p in packs if p.topic not in self.isolated]
             if not all(p.online and not p.faulted and not p.sleeping for p in kept):
                 return ["rejoin assist stopped: a pack carrying the load went away"], self.abort("a pack carrying the load went away", packs, controller, now)
+            if any(abs(p.current or 0.0) >= CARRY_A for p in kept):
+                self.kept_idle_since = None
+            else:
+                self.kept_idle_since = self.kept_idle_since or now
+                if now - self.kept_idle_since >= KEPT_IDLE_S:
+                    return ["rejoin assist stopped: the packs left in carry no current"], self.abort("the packs left in carry no current", packs, controller, now)
             if controller_power is not None and abs(controller_power) >= DIRECTION_W:
                 now_dir = "charge" if controller_power > 0 else "discharge"
                 if now_dir != self.direction:
@@ -181,7 +203,8 @@ class Rejoin:
             return [], []
 
         if self.phase == "verify":
-            if all(p.joined for p in packs):
+            settled = self.phase_at is not None and now - self.phase_at >= VERIFY_MIN_S
+            if settled and all(p.joined for p in packs):
                 self._finish("done", now)
                 return ["rejoin assist done: all packs are in"], []
             if self.phase_at is not None and now - self.phase_at > VERIFY_S:

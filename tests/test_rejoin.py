@@ -5,11 +5,11 @@ T0 = 1_800_000_000.0
 CTRL = "battery-emulator-d288"
 
 
-def views(v1, v2, v3, joined=(True, True, True), online=(True, True, True)):
+def views(v1, v2, v3, joined=(True, True, True), online=(True, True, True), current=(-8.0, -8.0, -8.0)):
     return [
-        PackView("p1", online[0], v1, joined[0], False, False),
-        PackView("p2", online[1], v2, joined[1], False, False),
-        PackView("p3", online[2], v3, joined[2], False, False),
+        PackView("p1", online[0], v1, joined[0], False, False, current[0]),
+        PackView("p2", online[1], v2, joined[1], False, False, current[1]),
+        PackView("p3", online[2], v3, joined[2], False, False, current[2]),
     ]
 
 
@@ -82,3 +82,37 @@ def test_refuses_without_controller_or_with_a_pack_offline():
     assert r.start("p1", views(400, 385, 385), None, False, T0) is not None
     assert r.start("p1", views(400, 385, 385, online=(True, False, True)), CTRL, True, T0) is not None
     assert not r.active
+
+
+def test_verify_waits_before_calling_it_done():
+    s = Settings()
+    r = Rejoin()
+    r.start("p1", views(386, 385, 385), CTRL, True, T0)
+    r.step(views(386, 385, 385), CTRL, -3000, T0 + 5, s)
+    assert r.phase == "verify"
+    r.step(views(386, 385, 385), CTRL, -3000, T0 + 30, s)
+    assert r.phase == "verify"  # too soon: the engine needs a minute to see a pack waiting
+    r.step(views(386, 385, 385), CTRL, -3000, T0 + 120, s)
+    assert r.result == "done"
+
+
+def test_kept_packs_carrying_nothing_aborts():
+    s = Settings()
+    r = Rejoin()
+    r.start("p1", views(400, 385, 385), CTRL, True, T0)
+    r.step(views(400, 385, 385), CTRL, -3000, T0 + 5, s)
+    assert r.phase == "wait_gap"
+    idle = (0.0, 0.0, 0.0)
+    r.step(views(400, 385, 385, current=idle), CTRL, -3000, T0 + 10, s)
+    _, out = r.step(views(400, 385, 385, current=idle), CTRL, -3000, T0 + 700, s)
+    assert r.result.startswith("aborted") and ("p2", "RESUME") in cmds(out)
+
+
+def test_controller_offline_aborts():
+    s = Settings()
+    r = Rejoin()
+    r.start("p1", views(400, 385, 385), CTRL, True, T0)
+    r.step(views(400, 385, 385), CTRL, -3000, T0 + 5, s)
+    r.step(views(400, 385, 385), CTRL, None, T0 + 10, s, controller_online=False)
+    _, out = r.step(views(400, 385, 385), CTRL, None, T0 + 200, s, controller_online=False)
+    assert r.result.startswith("aborted") and (CTRL, "RESUME") in cmds(out)

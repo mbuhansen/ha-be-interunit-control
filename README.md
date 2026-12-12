@@ -56,12 +56,13 @@ Point Predbat at the new sensors only after comparing them with the inverter for
 ## Install
 
 Add this repository under Settings → Add-ons → Add-on store → Repositories, install
-"BMW i3 Battery Pilot", start it, then restart Home Assistant once. It needs the Mosquitto broker add-on.
+"BMW i3 Battery Pilot", start it, then restart Home Assistant once. It uses the Mosquitto broker add-on, or the broker set in the add-on's configuration.
 
 Standalone Docker: see `docker/Dockerfile`.
 
 ## Development
 
 ```
-PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest                     # the add-on
+python -m pytest tests_integration -o asyncio_mode=auto           # the companion integration in a test Home Assistant
 ```

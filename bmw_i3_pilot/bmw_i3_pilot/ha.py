@@ -3,6 +3,7 @@ standalone, HA_URL and HA_TOKEN (a long-lived access token)."""
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 import aiohttp
 
 _LOGGER = logging.getLogger(__name__)
+OPTIONS_FILE = "/data/options.json"
 
 
 class HomeAssistant:
@@ -61,7 +63,20 @@ class HomeAssistant:
 
 
 async def mqtt_settings(session: aiohttp.ClientSession) -> dict[str, Any] | None:
-    """The broker: from the Supervisor (services: mqtt:need) or MQTT_HOST/MQTT_PORT/MQTT_USER/MQTT_PASS."""
+    """The broker: the add-on options (mqtt_host ...), the Supervisor (the Mosquitto add-on), or
+    MQTT_HOST/MQTT_PORT/MQTT_USER/MQTT_PASS for standalone Docker."""
+    try:
+        with open(OPTIONS_FILE, encoding="utf-8") as f:
+            options = json.load(f)
+    except (OSError, ValueError):
+        options = {}
+    if isinstance(options, dict) and options.get("mqtt_host"):
+        return {
+            "host": str(options["mqtt_host"]),
+            "port": int(options.get("mqtt_port") or 1883),
+            "username": options.get("mqtt_user") or None,
+            "password": options.get("mqtt_password") or None,
+        }
     if token := os.environ.get("SUPERVISOR_TOKEN"):
         try:
             async with session.get(

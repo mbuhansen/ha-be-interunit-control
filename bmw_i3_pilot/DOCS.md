@@ -5,7 +5,9 @@ stored energy. It also shows when a pack needs balancing and picks a window for 
 
 ## Before you start
 
-- The Mosquitto broker add-on must run, and every emulator (packs and controller) must publish to it.
+- Every emulator (packs and controller) must publish to one MQTT broker. The Mosquitto broker add-on is found on its
+  own; for another broker, fill in `mqtt_host`, `mqtt_port`, `mqtt_user` and `mqtt_password` in the add-on's
+  configuration.
 - Predbat is optional. The balancing window uses `predbat.rates` and `predbat.soc_kw_best`.
 
 ## First start

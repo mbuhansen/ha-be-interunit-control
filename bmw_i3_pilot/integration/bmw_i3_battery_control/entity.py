@@ -5,12 +5,17 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from homeassistant.core import callback
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import DOMAIN, Pilot
 
-SYSTEM_DEVICE = DeviceInfo(identifiers={(DOMAIN, "pilot")}, name="BMW i3 Battery Pilot", manufacturer="BMW i3 Battery Pilot")
+SYSTEM_DEVICE = DeviceInfo(
+    identifiers={(DOMAIN, "pilot")},
+    name="BMW i3 Battery Pilot",
+    manufacturer="BMW i3 Battery Pilot",
+    entry_type=DeviceEntryType.SERVICE,
+)
 
 
 class PilotEntity(CoordinatorEntity[Pilot]):

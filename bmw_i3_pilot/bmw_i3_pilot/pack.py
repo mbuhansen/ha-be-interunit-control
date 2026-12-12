@@ -31,6 +31,7 @@ class Pack:
         self.last_seen: float = 0.0  # time of the last /info
         self.raw: dict[str, Any] = {}
         self.has_multi = False  # it publishes /info_multi: an installation of several packs
+        self.role_manual = False  # the role was set in the web UI: discovery leaves it alone
 
     # --- input -------------------------------------------------------------------------------------------------
 

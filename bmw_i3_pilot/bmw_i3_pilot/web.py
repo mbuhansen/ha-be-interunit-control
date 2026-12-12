@@ -18,7 +18,8 @@ from .engine import Engine
 
 _LOGGER = logging.getLogger(__name__)
 FRONTEND = Path(__file__).parent / "frontend"
-HASSIO_NET = ipaddress.ip_network("172.30.32.0/23")
+# Home Assistant Core (the companion integration) and the Supervisor (ingress); other add-ons are not let in
+TRUSTED = {ipaddress.ip_address("172.30.32.1"), ipaddress.ip_address("172.30.32.2")}
 
 
 def _allowed(request: web.Request) -> bool:
@@ -28,7 +29,7 @@ def _allowed(request: web.Request) -> bool:
         ip = ipaddress.ip_address(request.remote or "")
     except ValueError:
         return False
-    return ip.is_loopback or ip in HASSIO_NET
+    return ip.is_loopback or ip in TRUSTED
 
 
 @web.middleware
@@ -103,7 +104,13 @@ def make_app(engine: Engine) -> web.Application:
         text = json.dumps(engine.snapshot(), default=str)
         for socket in list(sockets):
             if not socket.closed:
-                asyncio.ensure_future(socket.send_str(text))
+                asyncio.ensure_future(_send(socket, text))
+
+    async def _send(socket: web.WebSocketResponse, text: str) -> None:
+        try:
+            await socket.send_str(text)
+        except (ConnectionError, RuntimeError):
+            sockets.discard(socket)  # the browser went away mid-send
 
     engine.listeners.append(push)
 

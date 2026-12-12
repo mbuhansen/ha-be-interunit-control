@@ -82,7 +82,11 @@ class Settings:
         settings = cls()
         if data:
             known = {f.name for f in fields(cls)}
-            settings.update({k: v for k, v in data.items() if k in known})
+            for key, value in data.items():
+                if key in known:
+                    settings.update({key: value})  # one by one: a value outside today's limits keeps its default
+            if settings.watch_mv > settings.needed_mv:
+                settings.watch_mv = settings.needed_mv
         return settings
 
 

@@ -16,7 +16,7 @@ from statistics import median
 from typing import Any, Awaitable, Callable
 
 from . import VERSION
-from .balancing import Forecast, find_window, parse_series, price_threshold
+from .balancing import Forecast, check_window, find_window, parse_series, price_threshold
 from .model import PackModel
 from .pack import Pack
 from .rejoin import Command, PackView, Rejoin, restore_all
@@ -39,6 +39,10 @@ COMPARE_EVERY_S = 60.0
 JOIN_GAP_V = 1.5  # the emulator's own limit for letting a pack in
 SYSTEM_CURRENT_A = 3.0
 PACK_IDLE_A = 0.3
+START_STALE_S = 60.0  # a Start balancing that could not be sent within this is dropped
+HELD_RETRY_S = 900.0  # a pack the pilot opened and let in again, still carrying nothing: RESUME again after this
+HELD_TRIES = 12
+REJOIN_COOLDOWN_S = 3 * 3600.0  # auto: no new rejoin assist this long after one failed
 
 Publisher = Callable[[str, str], Awaitable[bool]]
 Notifier = Callable[[str, str], Awaitable[None]]
@@ -53,6 +57,7 @@ class Engine:
         self.models: dict[str, PackModel] = {}
         for topic, cfg in (state.get("packs") or {}).items():
             self.packs[topic] = Pack(topic, cfg.get("name"), cfg.get("role", "pack"), cfg.get("controller"))
+            self.packs[topic].role_manual = bool(cfg.get("role_manual"))
         for topic, m in (state.get("models") or {}).items():
             self.models[topic] = PackModel(m)
         self.session: dict[str, Any] | None = state.get("session")
@@ -62,7 +67,15 @@ class Engine:
         self.history: dict[str, deque[list[Any]]] = {t: deque(v, maxlen=HISTORY_KEPT) for t, v in history.items()}
         self.history_at: dict[str, float] = {}
         self.waiting_since: dict[str, float] = {}
-        self.queue: deque[Command] = deque()
+        self.queue: deque[Command] = deque(
+            Command(c["topic"], c["command"], c.get("payload", "PRESS"), c.get("at", 0.0))
+            for c in state.get("queue") or []
+            if isinstance(c, dict) and "topic" in c and "command" in c
+        )
+        # Emulators the pilot opened (STOP) or paused: {"at": when RESUME went out or None, "tries": n}
+        self.held: dict[str, dict[str, Any]] = dict(state.get("held") or {})
+        self.urgent = False  # save at the end of this tick
+        self.multi_sleep_said = False
         self.last_command_at = 0.0
         self.forecast: Forecast | None = None
         self.forecast_at = 0.0
@@ -81,6 +94,13 @@ class Engine:
         self._pending_lwt: dict[str, str] = {}  # LWT heard before the emulator's first /info
         self._pending_notes: list[tuple[str, str]] = []
         self._tick_lock: asyncio.Lock | None = None
+        if self.rejoin.active:
+            # Stopped half way: the commands that were left may be lost. Let everything in again.
+            start = now or time.time()
+            self.rejoin.abort("the add-on restarted", [], None, start)
+            self.queue = deque(c for c in self.queue if c.command not in ("STOP", "PAUSE", "STARTBALANCING"))
+            self._queue_restore(start)
+            self.log("the add-on restarted during the rejoin assist: letting every pack in again", None, "warning", start)
 
     # --- persistence -------------------------------------------------------------------------------------------
 
@@ -89,15 +109,21 @@ class Engine:
             "state",
             {
                 "settings": self.settings.to_dict(),
-                "packs": {t: {"name": p.name, "role": p.role, "controller": p.controller} for t, p in self.packs.items()},
+                "packs": {
+                    t: {"name": p.name, "role": p.role, "controller": p.controller, "role_manual": p.role_manual}
+                    for t, p in self.packs.items()
+                },
                 "models": {t: m.to_dict() for t, m in self.models.items()},
                 "session": self.session,
                 "rejoin": self.rejoin.to_dict(),
                 "events": list(self.events),
+                "queue": [c.to_dict() for c in self.queue],
+                "held": self.held,
             },
         )
         self.store.save("history", {t: list(v) for t, v in self.history.items()})
         self.dirty = False
+        self.urgent = False
 
     def log(self, message: str, pack: str | None = None, level: str = "info", now: float | None = None) -> None:
         entry = {"t": now or time.time(), "pack": pack, "level": level, "message": message}
@@ -143,6 +169,16 @@ class Engine:
             pack = self._add(host, data, sub == "info_multi", now)
         if sub == "info_multi":
             pack.has_multi = True
+            if pack.role == "pack" and not pack.role_manual:
+                pack.role = "controller"
+                pack.controller = None
+                self.models.pop(host, None)
+                self.waiting_since.pop(host, None)
+                for other in self.packs.values():
+                    if other.role == "pack" and other.controller is None:
+                        other.controller = host
+                self.log(f"{host} publishes /info_multi: it is the controller", None, "info", now)
+                self.dirty = True
             return
         pack.update_info(data, now)
         if pack.role == "pack":
@@ -278,15 +314,28 @@ class Engine:
             await self._tick(now or time.time())
 
     async def _tick(self, now: float) -> None:
-        self._update_waiting(now)
-        await self._refresh_forecast(now)
-        await self._refresh_compare(now)
-        self._run_session(now)
-        self._run_plan(now)
-        self._run_rejoin(now)
-        await self._send_queue(now)
-        if self.dirty and now - self.saved_at >= SAVE_EVERY_S:
-            self.save()
+        # Each step on its own: a bad forecast must never keep the rejoin, the queue or the save from running
+        for name, step in (
+            ("waiting", self._update_waiting),
+            ("forecast", self._refresh_forecast),
+            ("compare", self._refresh_compare),
+            ("session", self._run_session),
+            ("plan", self._run_plan),
+            ("rejoin", self._run_rejoin),
+            ("held", self._check_held),
+            ("queue", self._send_queue),
+        ):
+            try:
+                result = step(now)
+                if asyncio.iscoroutine(result):
+                    await result
+            except Exception:  # noqa: BLE001 - logged, and the other steps still run
+                _LOGGER.exception("tick step %s failed", name)
+        if self.dirty and (self.urgent or now - self.saved_at >= SAVE_EVERY_S):
+            try:
+                self.save()
+            except OSError:
+                _LOGGER.exception("could not save the state")
             self.saved_at = now
         for listener in list(self.listeners):
             listener()
@@ -323,9 +372,14 @@ class Engine:
 
     def _views(self, now: float) -> list[PackView]:
         return [
-            PackView(p.topic, p.online(now), p.voltage, self.status(p, now) == "online", p.faulted, p.sleeping)
+            PackView(p.topic, p.online(now), p.voltage, self.status(p, now) == "online", p.faulted, p.sleeping, p.current)
             for p in self.pack_list()
         ]
+
+    def _queue_restore(self, now: float) -> None:
+        controller = self.controller_of()
+        for c in restore_all(self._views(now), controller.topic if controller else None):
+            self._queue(c, now)
 
     def _others_in(self, pack: Pack, now: float) -> bool:
         others = [p for p in self.pack_list() if p.topic != pack.topic]
@@ -342,6 +396,15 @@ class Engine:
     # --- balancing session -------------------------------------------------------------------------------------
 
     def _run_session(self, now: float) -> None:
+        asleep = [p for p in self.pack_list() if p.online(now) and p.sleeping]
+        if len(asleep) > 1:
+            if not self.multi_sleep_said:
+                self.multi_sleep_said = True
+                names = ", ".join(p.name for p in asleep)
+                self.log(f"more than one pack is balancing: {names}", None, "warning", now)
+                self._notify("More than one pack is balancing", f"{names} are asleep at the same time. Only one should balance.")
+        else:
+            self.multi_sleep_said = False
         # A balancing nobody here started (the emulator's own page): follow it, so only one runs at a time
         if self.session is None:
             for pack in self.pack_list():
@@ -364,14 +427,14 @@ class Engine:
         elif self.session.get("confirmed") and pack.online(now) and not pack.sleeping:
             self.log("balancing over, the pack is awake", pack.name, "info", now)
             self.session = None
-            self.dirty = True
+            self.dirty = self.urgent = True
             return
         elif not self.session.get("confirmed") and now - self.session["start"] > CONFIRM_S:
             self.log("the pack did not go to sleep after Start balancing - stopped again", pack.name, "warning", now)
             self._queue(Command(pack.topic, "STOPBALANCING", "1"))
             self._notify("Balancing did not start", f"{pack.name} did not go to sleep after Start balancing.")
             self.session = None
-            self.dirty = True
+            self.dirty = self.urgent = True
             return
 
         planned_end = self.session.get("planned_end")
@@ -467,10 +530,28 @@ class Engine:
             return "not all other packs are in"
         return None
 
+    def _manual_blocker(self, pack: Pack, now: float) -> str | None:
+        """The owner's rule holds for a button press too: not out while power is expensive and the capacity is missing."""
+        if not self.forecast:
+            return None  # no forecast: the owner decides
+        dt = datetime.fromtimestamp(now).astimezone()
+        threshold = price_threshold(self.forecast, dt, self.settings.price_margin)
+        if threshold is None or self.forecast.rates_end is None:
+            return None
+        hours = self.settings.balancing_hours
+        sysfig = self.system(now)
+        cap, _ = self.capacity_kwh(pack)
+        window, reason = check_window(
+            self.forecast, dt, hours, threshold, cap, sysfig["capacity_online_kwh"], sysfig["reserve_kwh"], self.settings, need_full=False
+        )
+        if window is None and reason.startswith("the other packs would not cover"):
+            return f"not now: power gets expensive and {reason}"
+        return None
+
     def _start_balancing(self, pack: Pack, by: str, now: float) -> None:
         hours = self.settings.balancing_hours
         self.session = {"pack": pack.topic, "start": now, "planned_end": now + hours * 3600.0, "by": by, "confirmed": False, "stop_sent": None}
-        self._queue(Command(pack.topic, "STARTBALANCING", "1"))
+        self._queue(Command(pack.topic, "STARTBALANCING", "1"), now)
         self.log(f"start balancing for {hours:.0f} h ({by})", pack.name, "info", now)
         self.dirty = True
 
@@ -482,18 +563,22 @@ class Engine:
         ctrl_topic = controller.topic if controller else None
         if self.rejoin.active:
             ctrl_power = controller.power if controller and controller.online(now) else None
-            messages, cmds = self.rejoin.step(views, ctrl_topic, ctrl_power, now, self.settings)
+            ctrl_online = bool(controller and controller.online(now))
+            messages, cmds = self.rejoin.step(views, ctrl_topic, ctrl_power, now, self.settings, ctrl_online)
             for m in messages:
                 self.log(m, None, "warning" if "stopped" in m or "gave up" in m or "did not" in m else "info", now)
             for c in cmds:
-                self._queue(c)
+                self._queue(c, now)
             if messages:
-                self.dirty = True
+                self.dirty = self.urgent = True
                 if self.rejoin.result and self.rejoin.result != "done":
                     self._notify("Rejoin assist stopped", self.rejoin.result)
             return
         if not self.settings.auto_balancing or self.session is not None:
             return
+        r = self.rejoin
+        if r.result and r.result != "done" and r.result_at and now - r.result_at < REJOIN_COOLDOWN_S:
+            return  # the last one failed: do not loop PAUSE/STOP/RESUME on the controller
         for pack in self.pack_list():
             since = self.waiting_since.get(pack.topic)
             if since is not None and now - since >= REJOIN_AUTO_AFTER_S:
@@ -512,25 +597,73 @@ class Engine:
         )
         if error is None:
             self.log("rejoin assist started", self.packs[topic].name, "info", now)
-            self.dirty = True
+            self.dirty = self.urgent = True
         return error
 
     # --- commands ----------------------------------------------------------------------------------------------
 
-    def _queue(self, cmd: Command) -> None:
+    def _queue(self, cmd: Command, now: float | None = None) -> None:
+        cmd.at = cmd.at or now or time.time()
         self.queue.append(cmd)
+        self.dirty = self.urgent = True  # saved now: a restart must not lose a RESUME
 
     async def _send_queue(self, now: float) -> None:
         while self.queue and self.publisher and now - self.last_command_at >= COMMAND_GAP_S:
             cmd = self.queue[0]
+            name = self.packs[cmd.topic].name if cmd.topic in self.packs else cmd.topic
+            if cmd.command == "STARTBALANCING" and now - cmd.at > START_STALE_S:
+                # Checked when it was queued, not now: too old to trust
+                self.queue.popleft()
+                self.log("Start balancing could not be sent in time - dropped", name, "warning", now)
+                if self.session and self.session["pack"] == cmd.topic and not self.session.get("confirmed"):
+                    self.session = None
+                self.dirty = self.urgent = True
+                continue
             ok = await self.publisher(f"{cmd.topic}/command/{cmd.command}", cmd.payload)
             if not ok:
                 return  # kept in the queue, tried again on the next tick
             self.queue.popleft()
             self.last_command_at = now
-            name = self.packs[cmd.topic].name if cmd.topic in self.packs else cmd.topic
+            if cmd.command in ("STOP", "PAUSE"):
+                self.held[cmd.topic] = {"at": None, "tries": 0}
+            elif cmd.command == "RESUME" and cmd.topic in self.held:
+                self.held[cmd.topic]["at"] = now
+            self.dirty = self.urgent = True
             self.log(f"sent {cmd.command}", name, "info", now)
             return  # one per tick: the gap is kept even when ticks come fast
+
+    def _check_held(self, now: float) -> None:
+        """Every emulator the pilot opened or paused must end up in again. RESUME is not retained on MQTT and an
+        emulator keeps an equipment stop over a reboot while reporting RUNNING, so watch it carry current."""
+        for topic, h in list(self.held.items()):
+            pack = self.packs.get(topic)
+            if pack is None or pack.role == "ignore":
+                del self.held[topic]
+                continue
+            pending = any(c.topic == topic and c.command in ("RESUME", "STOP", "PAUSE") for c in self.queue)
+            if h.get("at") is None:
+                in_use = self.rejoin.active and (topic in self.rejoin.isolated or pack.role == "controller")
+                if not in_use and not pending:
+                    self._queue(Command(topic, "RESUME"), now)
+                    self.log("opened by the pilot and nothing lets it in again: RESUME", pack.name, "warning", now)
+                continue
+            if pending or not pack.online(now) or pack.sleeping:
+                continue
+            done = not pack.paused if pack.role == "controller" else abs(pack.current or 0.0) >= PACK_IDLE_A
+            if done:
+                del self.held[topic]
+                self.dirty = True
+                continue
+            if now - h["at"] >= HELD_RETRY_S:
+                h["tries"] = h.get("tries", 0) + 1
+                if h["tries"] > HELD_TRIES:
+                    del self.held[topic]
+                    self.log("still carries no current after many RESUMEs - check it on the emulator's page", pack.name, "warning", now)
+                    self._notify("Pack may still be open", f"{pack.name} has carried no current since the pilot let it in again.")
+                    continue
+                h["at"] = now
+                self._queue(Command(topic, "RESUME"), now)
+                self.log("no current since RESUME: sending RESUME again", pack.name, "info", now)
 
     def _notify(self, title: str, message: str) -> None:
         if self.notifier:
@@ -550,7 +683,7 @@ class Engine:
         if action == "start_balancing":
             if pack is None or pack.role != "pack":
                 return "unknown pack"
-            blocker = self._start_blocker(pack, now)
+            blocker = self._start_blocker(pack, now) or self._manual_blocker(pack, now)
             if blocker:
                 return blocker
             self._start_balancing(pack, "manual", now)
@@ -578,10 +711,9 @@ class Engine:
             controller = self.controller_of()
             if self.rejoin.active:
                 for c in self.rejoin.abort("abort pressed", self._views(now), controller.topic if controller else None, now):
-                    self._queue(c)
-            elif any(p.paused for p in self.pack_list()):
-                for c in restore_all(self._views(now), controller.topic if controller else None):
-                    self._queue(c)
+                    self._queue(c, now)
+            else:
+                self._queue_restore(now)
             self.log("abort all pressed", None, "warning", now)
             self.dirty = True
             return None
@@ -595,6 +727,7 @@ class Engine:
             if role not in ("pack", "controller", "ignore"):
                 return "role must be pack, controller or ignore"
             pack.role = role
+            pack.role_manual = True
         if name is not None and name.strip():
             pack.name = name.strip()[:40]
         if controller is not None:

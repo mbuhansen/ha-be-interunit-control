@@ -17,7 +17,8 @@
       "cannot_connect": "BMW i3 Battery Pilot is not answering at that address."
     },
     "abort": {
-      "already_configured": "Already set up."
+      "already_configured": "Already set up.",
+      "already_in_progress": "Already being set up."
     }
   },
   "entity": {

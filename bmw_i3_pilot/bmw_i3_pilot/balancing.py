@@ -87,6 +87,7 @@ def check_window(
     reserve_kwh: float,
     settings: Settings,
     cheap_only: bool = False,
+    need_full: bool = True,
 ) -> tuple[Window | None, str]:
     """Is [start, start + hours) a good window? Returns the window or why not.
 
@@ -112,7 +113,7 @@ def check_window(
     soc_start = forecast.soc_at(start)
     if soc_start is None:
         return None, "no SoC forecast"
-    if forecast.soc_max_kwh and soc_start < forecast.soc_max_kwh * settings.start_soc / 100.0 - 0.5:
+    if need_full and forecast.soc_max_kwh and soc_start < forecast.soc_max_kwh * settings.start_soc / 100.0 - 0.5:
         return None, f"the battery is not predicted full at the start ({soc_start:.1f} kWh)"
 
     # The most the stored energy falls below its start value during the window
@@ -173,9 +174,12 @@ def find_window(
 def parse_series(results: dict | None) -> list[tuple[datetime, float]]:
     """Predbat's 'results' attribute: {iso time: value}."""
     out: list[tuple[datetime, float]] = []
-    for key, value in (results or {}).items():
+    if not isinstance(results, dict):
+        return out
+    for key, value in results.items():
         try:
-            out.append((datetime.fromisoformat(str(key)), float(value)))
+            when = datetime.fromisoformat(str(key))
+            out.append((when if when.tzinfo else when.astimezone(), float(value)))
         except (TypeError, ValueError):
             continue
     out.sort(key=lambda p: p[0])

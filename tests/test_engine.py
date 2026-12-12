@@ -162,3 +162,81 @@ def test_state_survives_a_restart(tmp_path):
     e2 = Engine(Store(tmp_path))
     assert e2.packs[PACKS[0]].name == "Battery 1"
     assert e2.models[PACKS[0]].learned_wh == 15000
+
+
+def test_restart_during_rejoin_lets_everything_in(tmp_path):
+    e, sent = setup(tmp_path, voltages=(400.0, 385.0, 385.0), currents=(0.0, -10.0, -10.0))
+    assert e.start_rejoin(PACKS[0], T0) is None
+    feed(e, T0 + 5, voltages=(400.0, 385.0, 385.0), currents=(0.0, -10.0, -10.0), ctrl_power=-3000)
+    run(e, T0 + 5)
+    run(e, T0 + 9)  # PAUSE controller went out, the STOPs are still queued
+    assert e.rejoin.phase == "wait_gap"
+    e2 = Engine(Store(tmp_path), now=T0 + 20)
+    assert not e2.rejoin.active
+    queued = [(c.topic, c.command) for c in e2.queue]
+    assert (CTRL, "RESUME") in queued and all(c != "STOP" for _, c in queued)
+    assert queued[-1] == (CTRL, "RESUME")
+
+
+def test_pack_left_open_after_a_lost_resume_gets_it_again(tmp_path):
+    e, sent = setup(tmp_path, currents=(-5.0, -5.0, -5.0))
+    e.held[PACKS[1]] = {"at": T0, "tries": 0}  # RESUME went out, but the pack never closed
+    feed(e, T0 + 1000, currents=(-5.0, 0.0, -5.0))
+    run(e, T0 + 1000)
+    run(e, T0 + 1004)
+    assert (PACKS[1], "RESUME", "PRESS") in sent.commands()
+    feed(e, T0 + 1100, currents=(-5.0, -5.0, -5.0))
+    run(e, T0 + 1100)
+    assert PACKS[1] not in e.held
+
+
+def test_abort_all_always_resumes(tmp_path):
+    e, sent = setup(tmp_path)
+    assert e.action("abort_all", None, T0) is None
+    drain(e, T0)
+    assert (CTRL, "RESUME", "PRESS") in sent.commands()
+    assert all((p, "RESUME", "PRESS") in sent.commands() for p in PACKS)
+
+
+def test_stale_start_balancing_is_not_sent(tmp_path):
+    e, sent = setup(tmp_path)
+    e.publisher = None  # MQTT down
+    assert e.action("start_balancing", PACKS[0], T0) is None
+    e.publisher = sent
+    run(e, T0 + 120)
+    assert not any(c == "STARTBALANCING" for _, c, _ in sent.commands())
+    assert e.session is None
+
+
+def test_need_ignores_measurements_before_the_last_balancing(tmp_path):
+    from bmw_i3_pilot.model import PackModel
+    from bmw_i3_pilot.settings import Settings
+
+    m = PackModel()
+    m.delta_daily = [{"date": "a", "mv": 16, "t": T0}, {"date": "b", "mv": 17, "t": T0 + 86400}, {"date": "c", "mv": 4, "t": T0 + 3 * 86400}]
+    m.last_balanced = T0 + 2 * 86400
+    assert m.need(Settings(), T0 + 4 * 86400)[0] == "ok"
+
+
+def test_one_bad_stored_setting_keeps_the_others():
+    from bmw_i3_pilot.settings import Settings
+
+    s = Settings.from_dict({"auto_balancing": True, "predbat_soc_entity": "sensor.x", "balancing_hours": 10})
+    assert s.auto_balancing is True and s.predbat_soc_entity == "sensor.x" and s.balancing_hours == 12.0
+
+
+def test_naive_forecast_times_are_local():
+    from bmw_i3_pilot.balancing import parse_series
+
+    out = parse_series({"2026-12-12T10:00:00": 1.0, "2026-12-12T10:30:00+01:00": 2.0})
+    assert all(t.tzinfo is not None for t, _ in out)
+    assert parse_series(["not", "a", "dict"]) == []
+
+
+def test_controller_seen_first_as_a_pack_is_corrected(tmp_path):
+    e = Engine(Store(tmp_path), now=T0)
+    e.on_mqtt("ctrl/info", raw(info(total=0)), T0)
+    assert e.packs["ctrl"].role == "pack"
+    e.on_mqtt("ctrl/info_multi", b"{}", T0 + 1)
+    assert e.packs["ctrl"].role == "controller"
+    assert "ctrl" not in e.models

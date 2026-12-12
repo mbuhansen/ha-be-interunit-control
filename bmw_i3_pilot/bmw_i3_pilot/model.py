@@ -10,6 +10,7 @@ from typing import Any
 from .pack import Pack
 from .settings import Settings
 
+DELTA_GAP_S = 120.0  # samples further apart than this do not belong to one measurement
 NOMINAL_WH = 22040.0  # what a BMW i3 94Ah BMS reports as total capacity, the same on every pack
 CAP_MIN_WH, CAP_MAX_WH = 8000.0, 24000.0  # a learned capacity outside this is a measuring error
 MAX_GAP_S = 120.0  # longer without data: do not integrate across the gap
@@ -40,7 +41,7 @@ class PackModel:
         self.anchor: str | None = s.get("anchor")  # "soc" (first guess), "full", "empty"
         self.anchor_at: float | None = s.get("anchor_at")
         self.swing: dict[str, Any] | None = s.get("swing")  # energy counted since the last anchor
-        self.delta_run: list[list[float]] = list(s.get("delta_run", []))
+        self.delta_run: list[list[float]] = []  # not kept over a restart: old samples must not mix with new
         self.delta_daily: list[dict[str, Any]] = list(s.get("delta_daily", []))
         self.last_balanced: float | None = s.get("last_balanced")
         self.balancing_log: list[dict[str, Any]] = list(s.get("balancing_log", []))
@@ -62,7 +63,6 @@ class PackModel:
             "anchor": self.anchor,
             "anchor_at": self.anchor_at,
             "swing": self.swing,
-            "delta_run": self.delta_run,
             "delta_daily": self.delta_daily,
             "last_balanced": self.last_balanced,
             "balancing_log": self.balancing_log,
@@ -199,6 +199,8 @@ class PackModel:
         if delta is None or soc <= settings.measure_soc or abs(current) >= settings.measure_current_a:
             self.delta_run = []
             return []
+        if self.delta_run and now - self.delta_run[-1][0] > DELTA_GAP_S:
+            self.delta_run = []  # the emulator went quiet: start the run again
         self.delta_run.append([now, delta])
         span = now - self.delta_run[0][0]
         if span >= settings.measure_minutes * 60.0 and len(self.delta_run) >= 5:
@@ -242,7 +244,8 @@ class PackModel:
 
     def need(self, settings: Settings, now: float) -> tuple[str, str]:
         """ok / watch / needed, and why."""
-        recent = [d["mv"] for d in self.delta_daily[-3:]]
+        since = self.last_balanced
+        recent = [d["mv"] for d in self.delta_daily if since is None or d.get("t", 0.0) > since][-3:]
         if self.last_balanced is not None:
             days = (now - self.last_balanced) / 86400.0
             if days > settings.max_days_between:
@@ -259,6 +262,8 @@ class PackModel:
             if recent[0] >= settings.watch_mv:
                 return "watch", f"one measurement so far: {recent[0]:.0f} mV"
             return "ok", f"one measurement so far: {recent[0]:.0f} mV"
+        if self.last_balanced is not None:
+            return "ok", "no measurement near full since the last balancing"
         return "ok", "no measurement near full yet"
 
     @property

@@ -15,10 +15,14 @@ panel_icon: mdi:car-battery
 panel_title: BMW i3 Pilot
 homeassistant_api: true
 services:
-  - mqtt:need
+  - mqtt:want
 discovery:
   - bmw_i3_battery_control
 map:
   - homeassistant_config:rw
 options: {}
-schema: {}
+schema:
+  mqtt_host: str?
+  mqtt_port: port?
+  mqtt_user: str?
+  mqtt_password: password?
