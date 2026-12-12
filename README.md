@@ -22,13 +22,16 @@ Status: first version, not yet run live.
 - **Packs** are found on MQTT (`<emulator>/info`, `<emulator>/status`). An emulator reporting more than
   30 kWh, or publishing `/info_multi`, is taken as the controller; the role and name of each emulator can be
   changed in the web UI. Any number of packs works.
-- **Usable capacity** per pack is measured: the BMS's capacity at every full charge (remaining energy / SoC at full)
-  and the energy counted between full and empty or rest. The highest measurement of the last 180 days that a second
-  one confirms (within 3 %) is held, so one stray reading never counts and the value follows the pack's ageing down.
-  Until the first two full charges the BMS estimate is shown as preliminary.
-- **Stored energy**: each pack's own DC power is integrated (charged energy × charge efficiency). It is set to the
-  capacity when the pack is full (cell max ≥ 4.10 V at low current) and to the SoC when it is empty. Only packs that are
-  in count, so a pack that is out takes its energy and capacity with it.
+- **Usable capacity** per pack is counted between two fixed points: full (cell max ≥ 4.10 V at low current) and the
+  inverter's minimum SoC (0 kWh). The net energy between them (out minus in × charge efficiency) is the capacity, with
+  any number of charges and pauses between, over days if need be. The highest counted value of the last 180 days that
+  a second one confirms (within 3 %) is held, else the latest one. Until the first count the BMS estimate (remaining /
+  SoC) is shown as preliminary. A gap in the data over 10 minutes, or a raised minimum, gives no count.
+- **Stored energy**: each pack's own DC power is integrated (charged energy × charge efficiency), from 0 kWh at the
+  inverter's minimum SoC. It is set to the capacity when the pack is full and to 0 when the inverter has stopped at its
+  minimum (the controller's SoC, the one the inverter sees, at the minimum and its power under 150 W for 2 minutes).
+  When the inverter raises its minimum in the cold, the stop counts as that share of the capacity above 0. The pack's
+  SoC is used only once, as a first guess before the first fixed point. Only packs that are in count.
 - **Balancing need**: the cell delta measured near full (SoC > 90 %, current < 5 A, median over 10 minutes, once a
   day). *Watch* at 10 mV, *needed* at 15 mV (2 of the last 3), or after 90 days.
 - **Balancing window**: at least 12 hours (12–24) in which the other packs cover everything Predbat expects to take

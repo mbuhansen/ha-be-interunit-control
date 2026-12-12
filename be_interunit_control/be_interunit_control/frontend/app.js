@@ -9,7 +9,7 @@ const T = {
     none: "ingen", of_total: "af {0} kWh i alt", reserve: "reserve {0} kWh", compare: "Sammenlign: {0}",
     soc: "SoC", capacity: "Brugbar kapacitet", energy: "Lagret", delta_full: "Delta ved fuld", delta_now: "Delta nu",
     voltage: "Spænding", power: "Effekt", gap: "Spændingsforskel", last_bal: "Sidst balanceret", need: "Behov",
-    source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "målt ved fuld", src_counted: "talt",
+    source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "BMS ved fuld", src_counted: "talt mellem fuld og inverterens minimum", anchor_soc: "foreløbig, fra SoC", anchor_full: "fuld", anchor_empty: "inverterens minimum", inv_power: "Inverter {0} kW · pakker {1} kW", inv_min: "0 kWh ved {0} %",
     st_online: "Online", st_balancing: "Balancerer", st_offline: "Offline", st_fault: "Fejl", st_paused: "Pauset",
     st_waiting_to_reconnect: "Venter på ind-kobling",
     need_ok: "OK", need_watch: "Hold øje", need_needed: "Nødvendig",
@@ -42,7 +42,7 @@ const T = {
     none: "none", of_total: "of {0} kWh in total", reserve: "reserve {0} kWh", compare: "Compare: {0}",
     soc: "SoC", capacity: "Usable capacity", energy: "Stored", delta_full: "Delta at full", delta_now: "Delta now",
     voltage: "Voltage", power: "Power", gap: "Voltage gap", last_bal: "Last balanced", need: "Need",
-    source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "measured at full", src_counted: "counted",
+    source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "BMS at full", src_counted: "counted between full and the inverter's minimum", anchor_soc: "preliminary, from the SoC", anchor_full: "full", anchor_empty: "inverter's minimum", inv_power: "Inverter {0} kW · packs {1} kW", inv_min: "0 kWh at {0} %",
     st_online: "Online", st_balancing: "Balancing", st_offline: "Offline", st_fault: "Fault", st_paused: "Paused",
     st_waiting_to_reconnect: "Waiting to reconnect",
     need_ok: "OK", need_watch: "Watch", need_needed: "Needed",
@@ -91,16 +91,19 @@ const SETTING_GROUPS = [
     ["start_soc", "%", { da: "Pakken skal være mindst", en: "The pack must be at least" }],
     ["price_margin", "", { da: "Dyr over median × (1 + margin)", en: "Expensive above median × (1 + margin)" }],
     ["energy_margin", "", { da: "Energimargin for de andre pakker", en: "Energy margin for the other packs" }],
-    ["reserve_pct", "%", { da: "Inverterens reserve", en: "Inverter reserve" }],
   ]],
   ["g_energy", [
     ["charge_efficiency", "", { da: "Ladevirkningsgrad", en: "Charge efficiency" }],
     ["full_current_a", "A", { da: "Fuld under strøm", en: "Full below current" }],
+    ["inverter_min_soc", "%", { da: "Inverterens minimum SoC (0 kWh)", en: "Inverter minimum SoC (0 kWh)" }],
   ]],
   ["g_sources", [
     ["predbat_rates_entity", "", { da: "Predbat priser", en: "Predbat rates" }],
     ["predbat_soc_entity", "", { da: "Predbat SoC-prognose", en: "Predbat SoC forecast" }],
     ["compare_entity", "", { da: "Sammenlign med (valgfri)", en: "Compare with (optional)" }],
+    ["inverter_min_soc_entity", "", { da: "Inverterens minimum SoC (valgfri)", en: "Inverter minimum SoC (optional)" }],
+    ["inverter_power_entity", "", { da: "Inverterens batterieffekt (valgfri)", en: "Inverter battery power (optional)" }],
+    ["inverter_power_factor", "", { da: "Faktor til BE-fortegn, −1 for Kostal", en: "Factor to BE's sign, −1 for Kostal" }],
   ]],
 ];
 
@@ -207,7 +210,8 @@ function pageOverview(view) {
   view.innerHTML = `
     <div class="row">
       <div class="card"><h2>${t("stored")}</h2><div class="hero">${num(sys.stored_kwh, 1)}<small>kWh</small></div>
-        <div class="sub">${sys.stored_soc != null ? num(sys.stored_soc, 0) + " %" : "–"} · ${t("reserve", num(sys.reserve_kwh, 1))}</div>${cmp}</div>
+        <div class="sub">${sys.stored_soc != null ? num(sys.stored_soc, 0) + " %" : "–"} · ${t("inv_min", num(sys.inverter_min_soc, 0))}</div>${cmp}
+        ${sys.inverter_power_w != null ? `<div class="sub">${esc(t("inv_power", num(sys.inverter_power_w / 1000, 2), num(sys.packs_power_w / 1000, 2)))}</div>` : ""}</div>
       <div class="card"><h2>${t("online_cap")}</h2><div class="hero">${num(sys.capacity_online_kwh, 1)}<small>kWh</small></div>
         <div class="sub">${t("of_total", num(sys.capacity_total_kwh, 1))}</div></div>
       <div class="card"><h2>${t("missing")}</h2><div class="hero">${num(sys.capacity_missing_kwh, 1)}<small>kWh</small></div>
@@ -235,7 +239,7 @@ function packCard(p) {
     <div class="bar" role="img" aria-label="SoC ${num(p.soc, 0)} %"><span style="width:${socW}%"></span></div>
     ${p.sleeping ? `<p class="sub">${t("frozen")}</p>` : ""}
     <dl class="kv">
-      <dt>${t("energy")}</dt><dd>${num(p.energy_kwh, 2)} kWh</dd>
+      <dt>${t("energy")}</dt><dd>${num(p.energy_kwh, 2)} kWh${p.energy_anchor ? ` <span class="sub">(${esc(t("anchor_" + p.energy_anchor))})</span>` : ""}</dd>
       <dt>${t("capacity")}</dt><dd>${num(p.capacity_kwh, 2)} kWh <span class="sub">(${esc(src)}${esc(when)})</span></dd>
       <dt>${t("delta_now")}</dt><dd>${p.delta_mv != null ? num(p.delta_mv, 0) + " mV" : "–"}</dd>
       <dt>${t("delta_full")}</dt><dd>${p.delta_at_full_mv != null ? num(p.delta_at_full_mv, 0) + " mV" : "–"}</dd>

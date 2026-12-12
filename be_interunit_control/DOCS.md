@@ -67,14 +67,22 @@ It is off by default. When off, the pilot only shows the plan and logs "would st
 
 - It starts a balancing when the window opens and the pack is at least 95 % full.
 - It stops the balancing after the set hours (12 by default).
-- It stops early when the hour is expensive and the stored energy is down to the reserve.
+- It stops early when the hour is expensive and the stored energy is down to the inverter's minimum.
 - After 10 minutes of a pack waiting to reconnect, it runs the rejoin assist (only while the system discharges): the
   pack with the highest voltage is made the main pack, and the controller lets the others in with its pre-join.
 
 **Abort all** stops a balancing and the rejoin assist, and lets every pack in again (RESUME).
 
+## Inverter
+
+Under **Settings → Home Assistant sources** the inverter's minimum SoC entity (Kostal:
+`number.<inverter>_battery_minimum_soc_limit`) and battery power entity (Kostal: `sensor.<scb>_battery_power`) can be
+set. The minimum moves the 0 kWh point when the inverter raises it; without it the setting (5 %) is used. The power
+is only shown next to the packs' sum, as a check. Kostal counts discharging as positive, hence the factor −1.
+
 ## Predbat
 
 When the stored energy has matched the inverter for a few days, point Predbat's `soc_kw` at
 `sensor.be_interunit_control_stored_energy`. You can also point `soc_max` at
-`sensor.be_interunit_control_usable_capacity_online`.
+`sensor.be_interunit_control_usable_capacity_online`. The stored energy counts from the inverter's minimum, so set
+Predbat's reserve to 0 when it reads these.

@@ -18,13 +18,10 @@ CAP_READINGS_KEPT = 400
 DELTA_GAP_S = 120.0  # samples further apart than this do not belong to one measurement
 NOMINAL_WH = 22040.0  # without a pack to ask: a BMW i3 94Ah
 CAP_MIN_SHARE, CAP_MAX_SHARE = 0.35, 1.1  # a learned capacity outside this share of nominal is a measuring error
-MAX_GAP_S = 120.0  # longer without data: do not integrate across the gap
+MAX_GAP_S = 600.0  # longer without data: do not integrate across the gap (and a capacity measurement is broken)
 BMS_SAMPLE_EVERY_S = 300.0
 BMS_SAMPLES_KEPT = 288  # one day of 5-minute samples
 LEARN_WEIGHT = 0.2
-MIN_SWING_PCT = 50.0
-REST_A = 3.0
-REST_S = 600.0
 DAILY_KEPT = 60
 LOG_KEPT = 30
 MIN_BALANCING_S = 6 * 3600  # a sleep this long counts as a balancing
@@ -51,9 +48,10 @@ class PackModel:
         # Capacity measurements: {"t", "wh", "src": "full" (the BMS at full) or "counted" (Wh counted over a swing)}
         self.cap_readings: list[dict[str, Any]] = list(s.get("cap_readings", []))
         self.energy_wh: float | None = s.get("energy_wh")
-        self.anchor: str | None = s.get("anchor")  # "soc" (first guess), "full", "empty"
+        self.anchor: str | None = s.get("anchor")  # "soc" (first guess), "full", "empty" (the inverter's minimum)
         self.anchor_at: float | None = s.get("anchor_at")
-        self.swing: dict[str, Any] | None = s.get("swing")  # energy counted since the last anchor
+        # Energy counted since the last anchor: {"from": "full"/"empty", "net_wh", "t", "broken", "ok"}
+        self.swing: dict[str, Any] | None = s.get("swing")
         self.delta_run: list[list[float]] = []  # not kept over a restart: old samples must not mix with new
         self.delta_daily: list[dict[str, Any]] = list(s.get("delta_daily", []))
         self.last_balanced: float | None = s.get("last_balanced")
@@ -63,9 +61,9 @@ class PackModel:
         self.recent_delta: list[list[float]] = []  # the last 10 minutes near full and at rest
         self.wake_at: float | None = None
         self.wake_run: list[float] = []
-        self.rest_since: float | None = None
-        self.last_t: float | None = None
-        self.last_p: float | None = None
+        # Kept over a restart: a short one (an update) is counted across, so a capacity measurement goes on
+        self.last_t: float | None = s.get("last_t")
+        self.last_p: float | None = s.get("last_p")
         self.charged_wh: float = s.get("charged_wh", 0.0)  # raw DC totals, for display
         self.discharged_wh: float = s.get("discharged_wh", 0.0)
 
@@ -88,6 +86,8 @@ class PackModel:
             "sleep_delta_start": self.sleep_delta_start,
             "charged_wh": self.charged_wh,
             "discharged_wh": self.discharged_wh,
+            "last_t": self.last_t,
+            "last_p": self.last_p,
         }
 
     # --- capacity ----------------------------------------------------------------------------------------------
@@ -106,6 +106,18 @@ class PackModel:
         ]
         return max(confirmed, key=lambda r: r["wh"]) if confirmed else None
 
+    def counted_capacity(self, now: float | None = None) -> dict[str, Any] | None:
+        """Counted between full and the inverter's minimum: the highest confirmed of the last 180 days, else the
+        latest one. It comes before anything the BMS says."""
+        now = now if now is not None else time.time()
+        recent = [r for r in self.cap_readings if r["src"] == "counted" and now - r["t"] <= CAP_WINDOW_S]
+        confirmed = [
+            r for r in recent if any(o is not r and abs(o["wh"] - r["wh"]) <= CAP_AGREE * r["wh"] for o in recent)
+        ]
+        if confirmed:
+            return max(confirmed, key=lambda r: r["wh"])
+        return recent[-1] if recent else None
+
     def _add_reading(self, wh: float, now: float, src: str, nominal_wh: float) -> bool:
         if not (CAP_MIN_SHARE * nominal_wh <= wh <= CAP_MAX_SHARE * nominal_wh):
             return False
@@ -120,6 +132,9 @@ class PackModel:
     def capacity(self, pack: Pack | None = None, now: float | None = None) -> tuple[float, str]:
         """Usable capacity in Wh and where it comes from: full (measured at full), counted, bms (preliminary), soh or
         nominal."""
+        counted = self.counted_capacity(now)
+        if counted:
+            return counted["wh"], "counted"
         held = self.held_capacity(now)
         if held:
             return held["wh"], held["src"]
@@ -158,7 +173,6 @@ class PackModel:
         if not pack.usable(now):
             # No counting across a gap or over frozen values; a measuring run is broken off.
             self.last_t = self.last_p = None
-            self.rest_since = None
             self.delta_run = []
             self.recent_delta = []
             return events
@@ -169,9 +183,13 @@ class PackModel:
         power = pack.power or 0.0
 
         if self.energy_wh is None:
-            self.energy_wh = cap * soc / 100.0
+            # The only use of the SoC as a value: a first guess until the first anchor (full or the inverter's minimum)
+            base = settings.inverter_min_soc
+            self.energy_wh = cap * max(0.0, soc - base) / (100.0 - base)
             self.anchor, self.anchor_at = "soc", now
 
+        if self.swing is not None and (self.last_t is None or now - self.last_t > MAX_GAP_S):
+            self.swing["broken"] = True  # energy went uncounted: no capacity from this swing
         # Integrate the pack's own DC power (trapezoid), charged energy counted with its efficiency
         if self.last_t is not None and self.last_p is not None and 0 < now - self.last_t <= MAX_GAP_S:
             dwh = (self.last_p + power) / 2.0 * (now - self.last_t) / 3600.0
@@ -186,12 +204,6 @@ class PackModel:
                 self.swing["net_wh"] += stored
         self.last_t, self.last_p = now, power
         self.energy_wh = max(0.0, min(self.energy_wh, cap * 1.05))
-
-        # Rest: a near-zero current for a while (voltage-based SoC is trustworthy then)
-        if abs(current) < REST_A:
-            self.rest_since = self.rest_since or now
-        else:
-            self.rest_since = None
 
         # A BMS-based capacity sample now and then
         remaining = pack.remaining_wh
@@ -209,48 +221,46 @@ class PackModel:
         events: list[str] = []
         cell_max = pack.cell_max_v or 0.0
         cell_min = pack.cell_min_v or 9.0
-        full = cell_max >= pack.profile.full_cell_v and abs(current) < settings.full_current_a and soc >= 95.0
-        empty = cell_min <= pack.profile.empty_cell_v or soc <= 3.0
-
+        # Full from the cells alone: a drifting SoC must not keep the anchor away
+        full = cell_max >= pack.profile.full_cell_v and abs(current) < settings.full_current_a
         if full:
             remaining = pack.remaining_wh
             if remaining and soc > 0:
                 self._add_reading(remaining / (soc / 100.0), now, "full", self.nominal_wh(pack))
-            if self.swing and self.swing.get("from") == "empty" and not self.swing.get("learned"):
-                span = 100.0 - self.swing["soc"]
-                if span >= MIN_SWING_PCT and self._learn(self.swing["net_wh"] / (span / 100.0), now, self.nominal_wh(pack)):
-                    events.append(f"capacity learned from empty to full: {self.learned_wh / 1000:.2f} kWh")
+            sw = self.swing
+            if sw and sw.get("from") == "empty" and sw.get("ok") and not sw.get("broken"):
+                sw["ok"] = False
+                if self._learn(sw["net_wh"], now, self.nominal_wh(pack)):
+                    events.append(f"capacity counted from the inverter's minimum to full: {sw['net_wh'] / 1000:.2f} kWh")
             if self.anchor != "full":
                 events.append("full: energy set to the capacity")
             cap, _ = self.capacity(pack, now)
             self.energy_wh = cap
             self.anchor, self.anchor_at = "full", now
-            self.swing = {"from": "full", "soc": 100.0, "net_wh": 0.0, "t": now, "learned": False}
-        elif empty:
-            if self.swing and self.swing.get("from") == "full" and not self.swing.get("learned"):
-                span = 100.0 - soc
-                if span >= MIN_SWING_PCT and self._learn(-self.swing["net_wh"] / (span / 100.0), now, self.nominal_wh(pack)):
-                    events.append(f"capacity learned from full to empty: {self.learned_wh / 1000:.2f} kWh")
-            cap, _ = self.capacity(pack, now)
-            if self.anchor != "empty":
-                events.append("empty: energy set from the SoC")
-            self.energy_wh = cap * soc / 100.0
-            self.anchor, self.anchor_at = "empty", now
-            self.swing = {"from": "empty", "soc": soc, "net_wh": 0.0, "t": now, "learned": False}
-        elif (
-            self.swing
-            and self.swing.get("from") == "full"
-            and not self.swing.get("learned")
-            and pack.soc_havrla is not None
-            and self.rest_since is not None
-            and now - self.rest_since >= REST_S
-        ):
-            # Down from full and resting: the voltage-based (Havrla) SoC does not drift like the BMS SoC
-            span = 100.0 - pack.soc_havrla
-            if span >= MIN_SWING_PCT and self.swing["net_wh"] < 0:
-                if self._learn(-self.swing["net_wh"] / (span / 100.0), now, self.nominal_wh(pack)):
-                    events.append(f"capacity learned from full to {pack.soc_havrla:.0f} % at rest: {self.learned_wh / 1000:.2f} kWh")
-                self.swing["learned"] = True
+            self.swing = {"from": "full", "net_wh": 0.0, "t": now, "broken": False, "ok": True}
+        elif cell_min <= pack.profile.empty_cell_v:
+            # Below what the inverter should ever take: empty whatever the inverter's minimum is
+            events += self.set_empty(pack, now, settings, settings.inverter_min_soc)
+        return events
+
+    def set_empty(self, pack: Pack, now: float, settings: Settings, min_soc: float) -> list[str]:
+        """The inverter stopped at its minimum SoC: 0 kWh, or, when it raised its minimum (cold), the share of the
+        capacity between the usual minimum and today's. Never the pack's own SoC."""
+        events: list[str] = []
+        base = settings.inverter_min_soc
+        sw = self.swing
+        same_minimum = abs(min_soc - base) < 0.5
+        if sw and sw.get("from") == "full" and sw.get("ok") and not sw.get("broken") and same_minimum:
+            sw["ok"] = False
+            if self._learn(-sw["net_wh"], now, self.nominal_wh(pack)):
+                events.append(f"capacity counted from full to the inverter's minimum: {-sw['net_wh'] / 1000:.2f} kWh")
+        cap, _ = self.capacity(pack, now)
+        if self.anchor != "empty":
+            events.append("inverter's minimum: energy set to 0" if same_minimum else f"inverter's minimum at {min_soc:.0f} %: energy set from it")
+        self.energy_wh = max(0.0, cap * (min_soc - base) / (100.0 - base))
+        self.anchor, self.anchor_at = "empty", now
+        if not (sw and sw.get("from") == "empty" and not sw.get("broken")):
+            self.swing = {"from": "empty", "net_wh": 0.0, "t": now, "broken": False, "ok": same_minimum}
         return events
 
     def _measure_delta(self, pack: Pack, now: float, settings: Settings, soc: float, current: float) -> list[str]:

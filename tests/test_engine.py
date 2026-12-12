@@ -33,9 +33,9 @@ def setup(tmp_path, voltages=(385.0, 385.0, 385.0), currents=(0.0, 0.0, 0.0), t=
     return e, sent
 
 
-def feed(e, t, voltages=(385.0, 385.0, 385.0), currents=(0.0, 0.0, 0.0), ctrl_power=0.0, **kw):
+def feed(e, t, voltages=(385.0, 385.0, 385.0), currents=(0.0, 0.0, 0.0), ctrl_power=0.0, ctrl_soc=50.0, **kw):
     e.on_mqtt(f"{CTRL}/status", b"online", t)
-    e.on_mqtt(f"{CTRL}/info", raw(info(total=66120, remaining=36080, power=ctrl_power)), t)
+    e.on_mqtt(f"{CTRL}/info", raw(info(total=66120, remaining=36080, power=ctrl_power, SOC=ctrl_soc)), t)
     for topic, v, c in zip(PACKS, voltages, currents):
         e.on_mqtt(f"{topic}/status", b"online", t)
         e.on_mqtt(f"{topic}/info", raw(info(voltage=v, current=c, **kw.get(topic, {}))), t)
@@ -292,3 +292,39 @@ def test_type_without_the_command_cannot_be_started(tmp_path):
     e2 = Engine(Store(tmp_path), now=T0)
     assert e2.packs[PACKS[0]].profile_key == "nmc"
     assert {p["key"] for p in e2.snapshot(T0)["profiles"]} == {"bmw_i3", "nmc", "lfp"}
+
+
+def test_inverter_stopped_at_its_minimum_sets_every_pack_in_to_zero(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    assert all(e.models[p].energy_wh > 0 for p in PACKS)
+    feed(e, T0 + 10, ctrl_soc=5.0, ctrl_power=-2000)
+    run(e, T0 + 10)
+    feed(e, T0 + 200, ctrl_soc=5.0, ctrl_power=-2000)  # still discharging: not yet
+    run(e, T0 + 200)
+    assert all(e.models[p].energy_wh > 0 for p in PACKS)
+    feed(e, T0 + 210, ctrl_soc=5.0, ctrl_power=0)
+    run(e, T0 + 210)
+    feed(e, T0 + 340, ctrl_soc=5.0, ctrl_power=0)
+    run(e, T0 + 340)
+    assert all(e.models[p].energy_wh == 0 and e.models[p].anchor == "empty" for p in PACKS)
+    assert e.system(T0 + 340)["stored_kwh"] == 0
+    assert e.empty_done
+
+
+def test_inverter_minimum_read_from_home_assistant(tmp_path):
+    e, _ = setup(tmp_path)
+    e.settings.inverter_min_soc_entity = "number.min_soc"
+    e.settings.inverter_power_entity = "sensor.battery_power"
+    states = {"number.min_soc": {"state": "8.0"}, "sensor.battery_power": {"state": "5124"}}
+
+    async def ha_get(entity):
+        return states.get(entity)
+
+    e.ha_get = ha_get
+    run(e, T0)
+    assert e.min_soc() == 8.0
+    assert e.system(T0)["inverter_power_w"] == -5124.0  # Kostal: positive is discharging
+    states["number.min_soc"] = {"state": "unavailable"}
+    run(e, T0 + 61)
+    assert e.min_soc() == 5.0

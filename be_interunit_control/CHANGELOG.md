@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- Stored energy counts from 0 kWh at the inverter's minimum SoC to the capacity at full. Those are the only fixed
+  points: the pack's SoC is used once, as a first guess, and never again, so a drifting SoC cannot make it jump.
+  0 kWh is set when the controller's SoC is at the minimum and its power under 150 W for 2 minutes.
+- Usable capacity is the energy counted between full and the inverter's minimum, either way, with charges and pauses
+  between. It comes before the BMS estimate. The Havrla-based measurement is gone.
+- Gaps in the data up to 10 minutes (an add-on restart included) are counted across.
+- New settings: the inverter's minimum SoC (5 %, replaces the reserve) and, optional, its entity and the inverter's
+  battery power entity, shown next to the packs' sum.
+
 ## 0.2.4
 
 - The log names the controller commands as the emulator's buttons in Home Assistant: Pause charge/discharge (PAUSE),

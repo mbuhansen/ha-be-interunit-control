@@ -59,45 +59,93 @@ def test_energy_integrates_power_with_efficiency():
     m.step(p, T0 + 120, s)  # the trapezoid averages +4000 and -4000: nothing
 
 
-def test_no_integration_across_a_gap():
+def test_short_gaps_are_counted_long_ones_are_not():
     s = Settings()
     m = PackModel()
     p = make(info(soc=50, power=4000, current=10))
     m.step(p, T0, s)
     e = m.energy_wh
-    p.update_info(info(soc=50, power=4000, current=10), T0 + 600)
-    m.step(p, T0 + 600, s)
+    p.update_info(info(soc=50, power=4000, current=10), T0 + 300)
+    m.step(p, T0 + 300, s)  # 5 minutes without data: counted with the mean power
+    assert abs(m.energy_wh - e - 4000 * 300 / 3600 * 0.96) < 0.01
+    e = m.energy_wh
+    p.update_info(info(soc=50, power=4000, current=10), T0 + 1000)
+    m.step(p, T0 + 1000, s)
     assert m.energy_wh == e
 
 
-def test_full_anchor_sets_energy_to_capacity():
+def test_first_guess_counts_from_the_inverters_minimum():
     s = Settings()
     m = PackModel()
-    p = make(info(soc=97, cell_max=4.12, cell_min=4.10, current=0.5, soh=80))
+    p = make(info(soc=52.5, soh=80))
+    m.step(p, T0, s)
+    cap = m.capacity(p)[0]
+    assert m.anchor == "soc" and abs(m.energy_wh - cap * 0.5) < 0.01  # (52.5 - 5) / 95
+
+
+def test_full_anchor_sets_energy_to_capacity_whatever_the_soc():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=80, cell_max=4.12, cell_min=4.10, current=0.5, soh=80))  # the SoC has drifted low
     m.step(p, T0, s)
     assert m.anchor == "full"
     assert m.energy_wh == m.capacity(p)[0]
 
 
-def test_capacity_learned_from_full_to_rest_with_havrla():
+def discharge(m, p, s, t, steps, power=-9000.0, soc=60):
+    for _ in range(steps):
+        t += 60
+        p.update_info(info(soc=soc, current=power / 380, power=power, cell_max=3.80, cell_min=3.79), t)
+        m.step(p, t, s)
+    return t
+
+
+def test_capacity_counted_from_full_to_the_inverters_minimum_with_a_charge_between():
     s = Settings()
     m = PackModel()
     p = make(info(soc=98, cell_max=4.12, cell_min=4.10, current=0.5, soh=80))
     m.step(p, T0, s)
-    t = T0
-    # discharge 9 kWh in 60 one-minute steps of -9 kW
-    for _ in range(60):
-        t += 60
-        p.update_info(info(soc=60, current=-25, power=-9000, cell_max=3.80, cell_min=3.79), t)
-        m.step(p, t, s)
-    # rest 11 minutes; Havrla says 40 %
-    for _ in range(12):
-        t += 60
-        p.update_info(info(soc=60, current=0.0, power=0, cell_max=3.80, cell_min=3.79, havrla=40.0), t)
-        m.step(p, t, s)
-    assert m.learned_wh is not None
-    # ~9000 Wh over 60 % = 15 kWh (the first step after the anchor is a half step)
-    assert 14500 < m.learned_wh < 15200
+    t = discharge(m, p, s, T0, 60)  # ~9 kWh out
+    t = discharge(m, p, s, t, 20, power=3000.0)  # 1 kWh in, 0.96 of it stored
+    t = discharge(m, p, s, t, 50)  # 7.5 kWh out
+    m.set_empty(p, t, s, 5.0)
+    assert m.energy_wh == 0 and m.anchor == "empty"
+    cap, src = m.capacity(p, t)
+    assert src == "counted"
+    assert 15200 < cap < 15700
+
+
+def test_capacity_counted_from_the_minimum_to_full():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=10, soh=80))
+    m.step(p, T0, s)
+    m.set_empty(p, T0, s, 5.0)
+    t = discharge(m, p, s, T0, 100, power=10000.0)  # 16.7 kWh in, 16 stored
+    t += 60
+    p.update_info(info(soc=99, cell_max=4.12, cell_min=4.10, current=0.5, power=200), t)
+    m.step(p, t, s)
+    cap, src = m.capacity(p, t)
+    assert src == "counted" and 15800 < cap < 16200
+
+
+def test_a_long_gap_or_a_raised_minimum_measures_nothing():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=98, cell_max=4.12, cell_min=4.10, current=0.5, soh=80))
+    m.step(p, T0, s)
+    t = discharge(m, p, s, T0, 30)
+    t = discharge(m, p, s, t + 1200, 30)  # 20 minutes without data first
+    m.set_empty(p, t, s, 5.0)
+    assert m.capacity(p, t)[1] != "counted"
+    m2 = PackModel()
+    p.update_info(info(soc=98, cell_max=4.12, cell_min=4.10, current=0.5, soh=80), T0)
+    m2.step(p, T0, s)
+    t = discharge(m2, p, s, T0, 100)
+    m2.set_empty(p, t, s, 15.0)  # the inverter raised its minimum in the cold
+    cap, src = m2.capacity(p, t)
+    assert src != "counted"
+    assert abs(m2.energy_wh - cap * 10 / 95) < 0.01
 
 
 def test_delta_measured_only_near_full_at_rest():
@@ -214,3 +262,15 @@ def test_held_capacity_follows_ageing_down_after_180_days():
     assert m.held_capacity(T0 + 170 * day)["wh"] == 15000.0
     held = m.held_capacity(T0 + 200 * day)  # the first two are older than 180 days now
     assert held["wh"] == 14500.0 and held["src"] == "full"
+
+
+def test_a_short_restart_is_counted_across():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=50, power=-4000, current=-10))
+    m.step(p, T0, s)
+    m2 = PackModel(m.to_dict())
+    e = m2.energy_wh
+    p.update_info(info(soc=50, power=-4000, current=-10), T0 + 180)
+    m2.step(p, T0 + 180, s)
+    assert abs(e - m2.energy_wh - 200) < 0.01
