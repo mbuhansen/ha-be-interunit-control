@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- The pack devices are put under the system device by id; Home Assistant had warned that `via_device` stops working
+  in 2027.8. The device model shows the battery type.
+
 ## 0.2.0
 
 - Renamed to BE Interunit Control. Battery types per pack: BMW i3, generic NMC and generic LFP.

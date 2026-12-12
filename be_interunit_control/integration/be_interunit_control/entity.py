@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable
 
 from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -48,10 +49,20 @@ class PackEntity(CoordinatorEntity[Pilot]):
             identifiers={(DOMAIN, self.topic)},
             name=pack.get("name") or self.topic,
             manufacturer="Battery-Emulator",
-            model="BMW i3 pack",
+            model=f"{pack.get('profile_name') or 'BMW i3'} pack",
             sw_version=pack.get("software_version"),
-            via_device=(DOMAIN, "pilot"),
         )
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        # Under the system device. Set by id: DeviceInfo's via_device is deprecated.
+        if self.registry_entry is None or self.registry_entry.device_id is None:
+            return
+        registry = dr.async_get(self.hass)
+        system = registry.async_get_device(identifiers={(DOMAIN, "pilot")})
+        device = registry.async_get(self.registry_entry.device_id)
+        if system is not None and device is not None and device.via_device_id != system.id:
+            registry.async_update_device(device.id, via_device_id=system.id)
 
     @property
     def pack(self) -> dict[str, Any]:

@@ -54,6 +54,9 @@ After one restart of Home Assistant, "BE Interunit Control" shows as discovered 
 | `switch.be_interunit_control_auto_balancing` | let the pilot start balancings and the rejoin assist itself |
 | per pack | usable capacity, delta near full, balancing need, status, voltage gap, start/stop balancing |
 
+The entity IDs follow Home Assistant's language when the integration is added: in Danish they read
+`sensor.be_interunit_control_lagret_energi`, `..._brugbar_kapacitet_online` and so on.
+
 Point Predbat at the new sensors only after comparing them with the inverter for a few days.
 
 ## Install

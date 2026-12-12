@@ -40,6 +40,12 @@ async def test_entities_and_buttons(hass: HomeAssistant, aioclient_mock):
     assert states["sensor.battery_2_balancing_need"].state == "watch"
     assert states["binary_sensor.battery_2_balancing_recommended"].state == "on"
     assert states["binary_sensor.battery_1_balancing_recommended"].state == "off"
+    from homeassistant.helpers import device_registry as dr
+
+    devices = dr.async_get(hass)
+    system = devices.async_get_device(identifiers={("be_interunit_control", "pilot")})
+    pack = devices.async_get_device(identifiers={("be_interunit_control", "battery-emulator-1")})
+    assert pack.via_device_id == system.id  # the pack sits under the system device
 
     await hass.services.async_call("button", "press", {"entity_id": "button.battery_1_start_balancing"}, blocking=True)
     assert any(c[0] == "POST" and str(c[1]).endswith("/api/action") and c[2] == {"action": "start_balancing", "pack": "battery-emulator-1"}
