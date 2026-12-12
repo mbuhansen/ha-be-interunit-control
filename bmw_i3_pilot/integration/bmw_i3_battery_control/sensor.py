@@ -1,0 +1,131 @@
+"""The figures: stored energy and capacity for Predbat, and per pack what the pilot knows about it."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Callable
+
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.const import PERCENTAGE, UnitOfElectricPotential, UnitOfEnergy
+
+from . import PilotEntry
+from .entity import PackEntity, PilotEntity, add_packs
+
+
+def _ts(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return datetime.fromtimestamp(value, tz=timezone.utc)
+    try:
+        return datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class Spec:
+    key: str
+    value: Callable[[dict[str, Any]], Any]
+    unit: str | None = None
+    device_class: SensorDeviceClass | None = None
+    state_class: SensorStateClass | None = None
+    precision: int | None = None
+    options: list[str] | None = None
+    attrs: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+
+
+KWH = dict(unit=UnitOfEnergy.KILO_WATT_HOUR, device_class=SensorDeviceClass.ENERGY_STORAGE, state_class=SensorStateClass.MEASUREMENT, precision=2)
+
+
+def _next_balancing(d: dict[str, Any]) -> datetime | None:
+    plan = d.get("plan") or {}
+    window = plan.get("window") or {}
+    return _ts(window.get("start"))
+
+
+def _balancing_active(d: dict[str, Any]) -> str:
+    session = d.get("session")
+    return session.get("name") if session else "none"
+
+
+SYSTEM = [
+    Spec("stored_energy", lambda d: (d.get("system") or {}).get("stored_kwh"), **KWH,
+         attrs=lambda d: {"stored_soc": (d.get("system") or {}).get("stored_soc")}),
+    Spec("stored_soc", lambda d: (d.get("system") or {}).get("stored_soc"), PERCENTAGE, SensorDeviceClass.BATTERY,
+         SensorStateClass.MEASUREMENT, 1),
+    Spec("usable_capacity_online", lambda d: (d.get("system") or {}).get("capacity_online_kwh"), **KWH),
+    Spec("usable_capacity_total", lambda d: (d.get("system") or {}).get("capacity_total_kwh"), **KWH),
+    Spec("capacity_missing", lambda d: (d.get("system") or {}).get("capacity_missing_kwh"), **KWH,
+         attrs=lambda d: {"packs_out": (d.get("system") or {}).get("packs_out") or []}),
+    Spec("balancing_active", _balancing_active,
+         attrs=lambda d: {k: v for k, v in (d.get("session") or {}).items() if k in ("start", "planned_end", "by", "confirmed")}),
+    Spec("next_balancing", _next_balancing, device_class=SensorDeviceClass.TIMESTAMP,
+         attrs=lambda d: {"pack": (d.get("plan") or {}).get("name"), "need": (d.get("plan") or {}).get("level"),
+                          "reason": (d.get("plan") or {}).get("reason"), **((d.get("plan") or {}).get("window") or {})}),
+]
+
+PACK = [
+    Spec("usable_capacity", lambda p: p.get("capacity_kwh"), **KWH, attrs=lambda p: {
+        "source": p.get("capacity_source"), "bms_estimate_kwh": p.get("bms_capacity_kwh"), "learned_kwh": p.get("learned_capacity_kwh")}),
+    Spec("stored_energy", lambda p: p.get("energy_kwh"), **KWH, attrs=lambda p: {"anchor": p.get("energy_anchor")}),
+    Spec("soc", lambda p: p.get("soc"), PERCENTAGE, SensorDeviceClass.BATTERY, SensorStateClass.MEASUREMENT, 1),
+    Spec("delta_at_full", lambda p: p.get("delta_at_full_mv"), UnitOfElectricPotential.MILLIVOLT, SensorDeviceClass.VOLTAGE,
+         SensorStateClass.MEASUREMENT, 0, attrs=lambda p: {"history": p.get("delta_daily") or []}),
+    Spec("balancing_need", lambda p: p.get("need"), device_class=SensorDeviceClass.ENUM, options=["ok", "watch", "needed"],
+         attrs=lambda p: {"reason": p.get("need_reason")}),
+    Spec("status", lambda p: p.get("status"), device_class=SensorDeviceClass.ENUM,
+         options=["online", "offline", "balancing", "fault", "paused", "waiting_to_reconnect"]),
+    Spec("voltage_gap", lambda p: p.get("voltage_gap"), UnitOfElectricPotential.VOLT, SensorDeviceClass.VOLTAGE,
+         SensorStateClass.MEASUREMENT, 1),
+    Spec("last_balanced", lambda p: _ts(p.get("last_balanced")), device_class=SensorDeviceClass.TIMESTAMP),
+]
+
+
+async def async_setup_entry(hass, entry: PilotEntry, add) -> None:
+    pilot = entry.runtime_data
+    add([SystemSensor(pilot, spec) for spec in SYSTEM])
+    entry.async_on_unload(add_packs(pilot, add, lambda pl, pack: [PackSensor(pl, spec, pack) for spec in PACK]))
+
+
+class _Base(SensorEntity):
+    spec: Spec
+
+    def _setup(self, spec: Spec) -> None:
+        self.spec = spec
+        self._attr_native_unit_of_measurement = spec.unit
+        self._attr_device_class = spec.device_class
+        self._attr_state_class = spec.state_class
+        if spec.precision is not None:
+            self._attr_suggested_display_precision = spec.precision
+        if spec.options:
+            self._attr_options = spec.options
+
+
+class SystemSensor(PilotEntity, _Base):
+    def __init__(self, pilot, spec: Spec) -> None:
+        super().__init__(pilot, spec.key)
+        self._setup(spec)
+
+    @property
+    def native_value(self):
+        return self.spec.value(self.d)
+
+    @property
+    def extra_state_attributes(self):
+        return self.spec.attrs(self.d) if self.spec.attrs else None
+
+
+class PackSensor(PackEntity, _Base):
+    def __init__(self, pilot, spec: Spec, pack: dict) -> None:
+        super().__init__(pilot, spec.key, pack)
+        self._setup(spec)
+
+    @property
+    def native_value(self):
+        return self.spec.value(self.pack)
+
+    @property
+    def extra_state_attributes(self):
+        return self.spec.attrs(self.pack) if self.spec.attrs else None

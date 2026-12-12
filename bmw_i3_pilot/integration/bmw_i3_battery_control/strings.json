@@ -1,0 +1,117 @@
+{
+  "config": {
+    "step": {
+      "confirm": {
+        "title": "BMW i3 Battery Pilot",
+        "description": "The BMW i3 Battery Pilot add-on was found. Add its figures and buttons to Home Assistant?"
+      },
+      "user": {
+        "title": "BMW i3 Battery Pilot",
+        "description": "The address of the BMW i3 Battery Pilot (standalone Docker).",
+        "data": {
+          "url": "Address"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "BMW i3 Battery Pilot is not answering at that address."
+    },
+    "abort": {
+      "already_configured": "Already set up."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "stored_energy": {
+        "name": "Stored energy"
+      },
+      "stored_soc": {
+        "name": "Stored SoC"
+      },
+      "usable_capacity_online": {
+        "name": "Usable capacity online"
+      },
+      "usable_capacity_total": {
+        "name": "Usable capacity total"
+      },
+      "capacity_missing": {
+        "name": "Capacity missing"
+      },
+      "balancing_active": {
+        "name": "Balancing now"
+      },
+      "next_balancing": {
+        "name": "Next balancing"
+      },
+      "pack_usable_capacity": {
+        "name": "Usable capacity"
+      },
+      "pack_stored_energy": {
+        "name": "Stored energy"
+      },
+      "pack_soc": {
+        "name": "SoC"
+      },
+      "pack_delta_at_full": {
+        "name": "Cell delta near full"
+      },
+      "pack_balancing_need": {
+        "name": "Balancing need",
+        "state": {
+          "ok": "OK",
+          "watch": "Watch",
+          "needed": "Needed"
+        }
+      },
+      "pack_status": {
+        "name": "Status",
+        "state": {
+          "online": "In",
+          "offline": "Offline",
+          "balancing": "Balancing",
+          "fault": "Fault",
+          "paused": "Paused",
+          "waiting_to_reconnect": "Waiting to reconnect"
+        }
+      },
+      "pack_voltage_gap": {
+        "name": "Voltage gap"
+      },
+      "pack_last_balanced": {
+        "name": "Last balanced"
+      }
+    },
+    "binary_sensor": {
+      "pack_out": {
+        "name": "Pack out"
+      },
+      "pack_balancing_recommended": {
+        "name": "Balancing recommended"
+      }
+    },
+    "button": {
+      "rejoin_assist": {
+        "name": "Rejoin assist"
+      },
+      "abort_all": {
+        "name": "Abort all"
+      },
+      "pack_start_balancing": {
+        "name": "Start balancing"
+      },
+      "pack_stop_balancing": {
+        "name": "Stop balancing"
+      }
+    },
+    "switch": {
+      "auto_balancing": {
+        "name": "Auto balancing"
+      }
+    },
+    "number": {
+      "balancing_hours": {
+        "name": "Balancing hours"
+      }
+    }
+  }
+}

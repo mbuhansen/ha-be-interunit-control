@@ -1,0 +1,117 @@
+{
+  "config": {
+    "step": {
+      "confirm": {
+        "title": "BMW i3 Battery Pilot",
+        "description": "BMW i3 Battery Pilot add-on'en er fundet. Skal dens værdier og knapper med i Home Assistant?"
+      },
+      "user": {
+        "title": "BMW i3 Battery Pilot",
+        "description": "Adressen på BMW i3 Battery Pilot (selvstændig Docker).",
+        "data": {
+          "url": "Adresse"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "BMW i3 Battery Pilot svarer ikke på den adresse."
+    },
+    "abort": {
+      "already_configured": "Er allerede sat op."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "stored_energy": {
+        "name": "Lagret energi"
+      },
+      "stored_soc": {
+        "name": "Lagret SoC"
+      },
+      "usable_capacity_online": {
+        "name": "Brugbar kapacitet online"
+      },
+      "usable_capacity_total": {
+        "name": "Brugbar kapacitet i alt"
+      },
+      "capacity_missing": {
+        "name": "Manglende kapacitet"
+      },
+      "balancing_active": {
+        "name": "Balancerer nu"
+      },
+      "next_balancing": {
+        "name": "Næste balancering"
+      },
+      "pack_usable_capacity": {
+        "name": "Brugbar kapacitet"
+      },
+      "pack_stored_energy": {
+        "name": "Lagret energi"
+      },
+      "pack_soc": {
+        "name": "SoC"
+      },
+      "pack_delta_at_full": {
+        "name": "Celle-delta ved fuld"
+      },
+      "pack_balancing_need": {
+        "name": "Balanceringsbehov",
+        "state": {
+          "ok": "OK",
+          "watch": "Hold øje",
+          "needed": "Nødvendig"
+        }
+      },
+      "pack_status": {
+        "name": "Status",
+        "state": {
+          "online": "Inde",
+          "offline": "Offline",
+          "balancing": "Balancerer",
+          "fault": "Fejl",
+          "paused": "Pauset",
+          "waiting_to_reconnect": "Venter på at koble ind"
+        }
+      },
+      "pack_voltage_gap": {
+        "name": "Spændingsforskel"
+      },
+      "pack_last_balanced": {
+        "name": "Sidst balanceret"
+      }
+    },
+    "binary_sensor": {
+      "pack_out": {
+        "name": "Pakke ude"
+      },
+      "pack_balancing_recommended": {
+        "name": "Balancering anbefalet"
+      }
+    },
+    "button": {
+      "rejoin_assist": {
+        "name": "Hjælp til ind-kobling"
+      },
+      "abort_all": {
+        "name": "Afbryd alt"
+      },
+      "pack_start_balancing": {
+        "name": "Start balancering"
+      },
+      "pack_stop_balancing": {
+        "name": "Stop balancering"
+      }
+    },
+    "switch": {
+      "auto_balancing": {
+        "name": "Automatisk balancering"
+      }
+    },
+    "number": {
+      "balancing_hours": {
+        "name": "Balanceringstimer"
+      }
+    }
+  }
+}

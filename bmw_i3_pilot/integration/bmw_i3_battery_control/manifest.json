@@ -1,0 +1,13 @@
+{
+  "domain": "bmw_i3_battery_control",
+  "name": "BMW i3 Battery Pilot",
+  "codeowners": ["@mbuhansen"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/mbuhansen/ha-bmw-i3-battery-control",
+  "integration_type": "service",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/mbuhansen/ha-bmw-i3-battery-control/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
