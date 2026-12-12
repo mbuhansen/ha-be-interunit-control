@@ -1,10 +1,11 @@
-# BMW i3 Battery Control
+# BMW i3 Battery Pilot
 
-Home Assistant custom integration that watches several BMW i3 battery packs run by
+Home Assistant add-on that watches several BMW i3 battery packs run by
 [Battery-Emulator](https://github.com/dalathegreat/Battery-Emulator), using the data each
-emulator publishes over MQTT.
+emulator publishes over MQTT. It has its own web UI (a panel in Home Assistant's sidebar) and
+puts its main figures and buttons into Home Assistant as one device.
 
-Status: planning, no code yet.
+Status: first version, not yet run live.
 
 ## Goals
 
@@ -13,5 +14,54 @@ Status: planning, no code yet.
 3. **Capacity for Predbat**: give Predbat the total usable capacity of the packs that are
    online, and show when a pack is out and its capacity is missing.
 4. **Stored energy**: a sensor for the total energy in the packs. The packs' own BMS values
-   drift, so this is counted from the energy charged in and taken out, for example from the
-   inverter's data.
+   drift, so this is counted from the energy charged in and taken out.
+
+## How it works
+
+- **Packs** are found on MQTT (`<emulator>/info`, `<emulator>/status`). An emulator reporting more than
+  30 kWh, or publishing `/info_multi`, is taken as the controller; the role and name of each emulator can be
+  changed in the web UI. Any number of packs works.
+- **Usable capacity** per pack: first from the BMS (remaining energy / SoC, median), learned over time from the
+  energy counted between full and a low point (the voltage-based Havrla SoC at rest, or empty).
+- **Stored energy**: each pack's own DC power is integrated (charged energy × charge efficiency). It is set to the
+  capacity when the pack is full (cell max ≥ 4.10 V at low current) and to the SoC when it is empty. Only packs that are
+  in count, so a pack that is out takes its energy and capacity with it.
+- **Balancing need**: the cell delta measured near full (SoC > 90 %, current < 5 A, median over 10 minutes, once a
+  day). *Watch* at 10 mV, *needed* at 15 mV (2 of the last 3), or after 90 days.
+- **Balancing window**: at least 12 hours (12–24) in which the other packs cover everything Predbat expects to take
+  out, with 20 % margin. Windows with fewer expensive half hours (above the 24-hour median + 10 %) and ending before an
+  evening discharge are preferred. The pack must be at 95 % or more. Only one pack balances at a time.
+- **Rejoin assist**: after a balancing a pack stands high, and the emulator only lets it in within 1.5 V of the others.
+  Discharging, the others are opened (STOP) so the high pack discharges alone; charging, the high pack is opened and the
+  others charge up. At a small gap everything is let in again. Timeout (6 h), a change of direction, a fault or abort
+  always ends with every pack RESUMEd.
+- **Auto balancing is off by default.** Then the pilot only shows its plan and logs what it would do.
+
+## In Home Assistant
+
+The add-on copies the companion integration into `custom_components/bmw_i3_battery_control` and announces itself.
+After one restart of Home Assistant, "BMW i3 Battery Pilot" shows as discovered under Devices & services.
+
+| Entity | What |
+|---|---|
+| `sensor.bmw_i3_battery_pilot_stored_energy` | kWh in the packs that are in: for Predbat's `soc_kw` |
+| `sensor.bmw_i3_battery_pilot_usable_capacity_online` | kWh capacity of the packs that are in: for Predbat's `soc_max` |
+| `sensor.bmw_i3_battery_pilot_capacity_missing` | capacity of the packs that are out |
+| `binary_sensor.bmw_i3_battery_pilot_pack_out` | a pack is out (attribute: which) |
+| `switch.bmw_i3_battery_pilot_auto_balancing` | let the pilot start balancings and the rejoin assist itself |
+| per pack | usable capacity, delta near full, balancing need, status, voltage gap, start/stop balancing |
+
+Point Predbat at the new sensors only after comparing them with the inverter for a few days.
+
+## Install
+
+Add this repository under Settings → Add-ons → Add-on store → Repositories, install
+"BMW i3 Battery Pilot", start it, then restart Home Assistant once. It needs the Mosquitto broker add-on.
+
+Standalone Docker: see `docker/Dockerfile`.
+
+## Development
+
+```
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest
+```

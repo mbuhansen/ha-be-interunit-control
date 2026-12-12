@@ -1,0 +1,164 @@
+import asyncio
+from datetime import datetime, timedelta
+
+from bmw_i3_pilot.balancing import Forecast
+from bmw_i3_pilot.engine import Engine
+from bmw_i3_pilot.store import Store
+
+from helpers import info, raw
+
+T0 = 1_800_000_000.0
+PACKS = ["battery-emulator-31ec", "battery-emulator-add0", "battery-emulator-cfac"]
+CTRL = "battery-emulator-d288"
+
+
+class Sent:
+    def __init__(self):
+        self.items = []
+
+    async def __call__(self, topic, payload):
+        self.items.append((topic, payload))
+        return True
+
+    def commands(self):
+        return [(t.split("/")[0], t.split("/")[-1], p) for t, p in self.items]
+
+
+def setup(tmp_path, voltages=(385.0, 385.0, 385.0), currents=(0.0, 0.0, 0.0), t=T0):
+    e = Engine(Store(tmp_path), now=t)
+    sent = Sent()
+    e.publisher = sent
+    e.mqtt_connected = lambda: True
+    feed(e, t, voltages, currents)
+    return e, sent
+
+
+def feed(e, t, voltages=(385.0, 385.0, 385.0), currents=(0.0, 0.0, 0.0), ctrl_power=0.0, **kw):
+    e.on_mqtt(f"{CTRL}/status", b"online", t)
+    e.on_mqtt(f"{CTRL}/info", raw(info(total=66120, remaining=36080, power=ctrl_power)), t)
+    for topic, v, c in zip(PACKS, voltages, currents):
+        e.on_mqtt(f"{topic}/status", b"online", t)
+        e.on_mqtt(f"{topic}/info", raw(info(voltage=v, current=c, **kw.get(topic, {}))), t)
+
+
+def run(e, t):
+    asyncio.run(e.tick(t))
+
+
+def drain(e, t, n=12):
+    for i in range(n):
+        run(e, t + i * 3.1)
+
+
+def test_discovery_roles(tmp_path):
+    e, _ = setup(tmp_path)
+    assert e.packs[CTRL].role == "controller"
+    assert all(e.packs[p].role == "pack" for p in PACKS)
+    assert all(e.packs[p].controller == CTRL for p in PACKS)
+
+
+def test_system_counts_only_packs_that_are_in(tmp_path):
+    e, _ = setup(tmp_path)
+    s = e.system(T0)
+    assert s["packs_out"] == []
+    assert s["capacity_online_kwh"] == s["capacity_total_kwh"]
+    e.on_mqtt(f"{PACKS[1]}/status", b"offline", T0 + 1)
+    s = e.system(T0 + 1)
+    assert s["packs_out"] == [PACKS[1]]
+    assert s["capacity_missing_kwh"] > 15
+
+
+def test_manual_balancing_one_at_a_time_and_stopped_after_the_hours(tmp_path):
+    e, sent = setup(tmp_path)
+    run(e, T0)
+    assert e.action("start_balancing", PACKS[0], T0) is None
+    drain(e, T0)
+    assert (PACKS[0], "STARTBALANCING", "1") in sent.commands()
+    # the pack sleeps
+    feed(e, T0 + 60, **{PACKS[0]: {"balancing": "Active", "bms": "STANDBY"}})
+    run(e, T0 + 60)
+    assert e.session["confirmed"]
+    # a second pack is refused
+    assert e.action("start_balancing", PACKS[1], T0 + 70) is not None
+    # after 12 h it is stopped
+    t = T0 + 12 * 3600 + 5
+    feed(e, t, **{PACKS[0]: {"balancing": "Active", "bms": "STANDBY"}})
+    drain(e, t)
+    assert (PACKS[0], "STOPBALANCING", "1") in sent.commands()
+
+
+def test_balancing_refused_when_another_pack_is_offline(tmp_path):
+    e, _ = setup(tmp_path)
+    e.on_mqtt(f"{PACKS[2]}/status", b"offline", T0 + 1)
+    assert e.action("start_balancing", PACKS[0], T0 + 1) == "not all other packs are in"
+
+
+def test_pack_that_does_not_sleep_is_stopped_again(tmp_path):
+    e, sent = setup(tmp_path)
+    e.action("start_balancing", PACKS[0], T0)
+    drain(e, T0)
+    t = T0 + 400
+    feed(e, t)
+    drain(e, t)
+    assert e.session is None
+    assert (PACKS[0], "STOPBALANCING", "1") in sent.commands()
+
+
+def test_external_balancing_is_followed(tmp_path):
+    e, sent = setup(tmp_path)
+    feed(e, T0 + 10, **{PACKS[2]: {"balancing": "Active", "bms": "STANDBY"}})
+    run(e, T0 + 10)
+    assert e.session and e.session["by"] == "external"
+    assert e.action("start_balancing", PACKS[0], T0 + 20) == "another balancing is running"
+    assert sent.items == []
+
+
+def test_waiting_pack_detected_and_auto_rejoin_only_when_auto_is_on(tmp_path):
+    e, sent = setup(tmp_path)
+    t = T0
+    for i in range(15):  # the others carry 10 A each, pack 1 is idle and 15 V higher
+        t = T0 + i * 60
+        feed(e, t, voltages=(400, 385, 385), currents=(0.0, -10.0, -10.0), ctrl_power=-7700)
+        run(e, t)
+    assert e.status(e.packs[PACKS[0]], t) == "waiting_to_reconnect"
+    assert PACKS[0] in e.system(t)["packs_out"]
+    assert not e.rejoin.active  # auto is off: only shown
+    e.settings.auto_balancing = True
+    t += 60
+    feed(e, t, voltages=(400, 385, 385), currents=(0.0, -10.0, -10.0), ctrl_power=-7700)
+    run(e, t)
+    assert e.rejoin.active
+    feed(e, t + 5, voltages=(400, 385, 385), currents=(0.0, -10.0, -10.0), ctrl_power=-7700)
+    drain(e, t + 5)
+    assert (CTRL, "PAUSE", "PRESS") in sent.commands()
+    assert (PACKS[1], "STOP", "PRESS") in sent.commands()
+
+
+def test_auto_off_never_starts_a_balancing(tmp_path):
+    e, sent = setup(tmp_path)
+    m = e.models[PACKS[0]]
+    m.delta_daily = [{"date": "a", "mv": 20, "t": T0}, {"date": "b", "mv": 22, "t": T0}]
+    now = datetime.fromtimestamp(T0).astimezone()
+    start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    rates = [(start + timedelta(minutes=30 * i), 200.0) for i in range(80)]
+    soc = [(start + timedelta(minutes=5 * i), 46.0) for i in range(480)]
+    e.forecast = Forecast(rates, soc, 46.4)
+    e.forecast_at = T0
+    feed(e, T0, **{PACKS[0]: {"soc": 97}})
+    drain(e, T0)
+    assert e.plan and e.plan["window"] is not None
+    assert e.plan.get("would_start")
+    assert sent.items == []
+    e.settings.auto_balancing = True
+    drain(e, T0 + 40)
+    assert (PACKS[0], "STARTBALANCING", "1") in sent.commands()
+
+
+def test_state_survives_a_restart(tmp_path):
+    e, _ = setup(tmp_path)
+    e.set_pack(PACKS[0], "Battery 1", None, None)
+    e.models[PACKS[0]].learned_wh = 15000
+    e.save()
+    e2 = Engine(Store(tmp_path))
+    assert e2.packs[PACKS[0]].name == "Battery 1"
+    assert e2.models[PACKS[0]].learned_wh == 15000

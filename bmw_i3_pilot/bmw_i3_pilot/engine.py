@@ -1,0 +1,675 @@
+"""The pilot: keeps the packs, works out the system figures, runs the balancing sessions and the rejoin assist.
+
+Every command to an emulator goes through one queue, sent a few seconds apart, and every action is written to the
+event log. With auto balancing off (the default) nothing is started on its own: the pilot only says what it would do.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections import deque
+from datetime import datetime
+from statistics import median
+from typing import Any, Awaitable, Callable
+
+from . import VERSION
+from .balancing import Forecast, find_window, parse_series, price_threshold
+from .model import PackModel
+from .pack import Pack
+from .rejoin import Command, PackView, Rejoin, restore_all
+from .settings import Settings
+from .store import Store
+
+_LOGGER = logging.getLogger(__name__)
+
+COMMAND_GAP_S = 3.0  # between two commands
+WAITING_S = 60.0  # a pack has to look left out this long before it counts as waiting
+REJOIN_AUTO_AFTER_S = 600.0  # auto: start the rejoin assist when a pack has waited this long
+CONFIRM_S = 300.0  # a pack told to balance must be asleep within this
+STOP_RETRY_S = 300.0
+HISTORY_EVERY_S = 60.0
+HISTORY_KEPT = 48 * 60
+EVENTS_KEPT = 200
+SAVE_EVERY_S = 60.0
+FORECAST_EVERY_S = 300.0
+COMPARE_EVERY_S = 60.0
+JOIN_GAP_V = 1.5  # the emulator's own limit for letting a pack in
+SYSTEM_CURRENT_A = 3.0
+PACK_IDLE_A = 0.3
+
+Publisher = Callable[[str, str], Awaitable[bool]]
+Notifier = Callable[[str, str], Awaitable[None]]
+
+
+class Engine:
+    def __init__(self, store: Store, now: float | None = None) -> None:
+        self.store = store
+        state = store.load("state")
+        self.settings = Settings.from_dict(state.get("settings"))
+        self.packs: dict[str, Pack] = {}
+        self.models: dict[str, PackModel] = {}
+        for topic, cfg in (state.get("packs") or {}).items():
+            self.packs[topic] = Pack(topic, cfg.get("name"), cfg.get("role", "pack"), cfg.get("controller"))
+        for topic, m in (state.get("models") or {}).items():
+            self.models[topic] = PackModel(m)
+        self.session: dict[str, Any] | None = state.get("session")
+        self.rejoin = Rejoin(state.get("rejoin"))
+        self.events: deque[dict[str, Any]] = deque(state.get("events") or [], maxlen=EVENTS_KEPT)
+        history = store.load("history")
+        self.history: dict[str, deque[list[Any]]] = {t: deque(v, maxlen=HISTORY_KEPT) for t, v in history.items()}
+        self.history_at: dict[str, float] = {}
+        self.waiting_since: dict[str, float] = {}
+        self.queue: deque[Command] = deque()
+        self.last_command_at = 0.0
+        self.forecast: Forecast | None = None
+        self.forecast_at = 0.0
+        self.forecast_error: str | None = None
+        self.compare: dict[str, Any] | None = None
+        self.compare_at = 0.0
+        self.plan: dict[str, Any] | None = None
+        self.shadow_said: str | None = None
+        self.saved_at = now or time.time()
+        self.dirty = False
+        self.publisher: Publisher | None = None
+        self.notifier: Notifier | None = None
+        self.ha_get: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None
+        self.mqtt_connected: Callable[[], bool] = lambda: False
+        self.listeners: list[Callable[[], None]] = []
+        self._pending_lwt: dict[str, str] = {}  # LWT heard before the emulator's first /info
+        self._pending_notes: list[tuple[str, str]] = []
+        self._tick_lock: asyncio.Lock | None = None
+
+    # --- persistence -------------------------------------------------------------------------------------------
+
+    def save(self) -> None:
+        self.store.save(
+            "state",
+            {
+                "settings": self.settings.to_dict(),
+                "packs": {t: {"name": p.name, "role": p.role, "controller": p.controller} for t, p in self.packs.items()},
+                "models": {t: m.to_dict() for t, m in self.models.items()},
+                "session": self.session,
+                "rejoin": self.rejoin.to_dict(),
+                "events": list(self.events),
+            },
+        )
+        self.store.save("history", {t: list(v) for t, v in self.history.items()})
+        self.dirty = False
+
+    def log(self, message: str, pack: str | None = None, level: str = "info", now: float | None = None) -> None:
+        entry = {"t": now or time.time(), "pack": pack, "level": level, "message": message}
+        self.events.append(entry)
+        self.dirty = True
+        (_LOGGER.warning if level == "warning" else _LOGGER.info)("%s%s", f"[{pack}] " if pack else "", message)
+
+    # --- MQTT input --------------------------------------------------------------------------------------------
+
+    def on_mqtt(self, topic: str, payload: bytes, now: float | None = None) -> None:
+        now = now or time.time()
+        if "/" not in topic:
+            return
+        host, sub = topic.rsplit("/", 1)
+        text = payload.decode("utf-8", errors="replace")
+        if sub == "status":
+            if host in self.packs:
+                before = self.packs[host].lwt
+                self.packs[host].update_status(text)
+                if before != self.packs[host].lwt and self.packs[host].role != "ignore":
+                    self.log(f"emulator {self.packs[host].lwt}", self.packs[host].name, "warning" if self.packs[host].lwt == "offline" else "info", now)
+            else:
+                self._pending_lwt[host] = text
+            return
+        if sub not in ("info", "info_multi", "events"):
+            return
+        try:
+            data = json.loads(text) if text else None
+        except ValueError:
+            return
+        if not isinstance(data, dict):
+            return
+        if sub == "events":
+            if host in self.packs and self.packs[host].role != "ignore":
+                msg = data.get("message") or data.get("event_type")
+                if msg:
+                    self.log(f"emulator event: {data.get('event_type', '')} {data.get('message', '')}".strip(), self.packs[host].name, "info", now)
+            return
+        pack = self.packs.get(host)
+        if pack is None:
+            if sub == "info" and not ({"bms_status", "emulator_status", "SOC_real"} & data.keys()):
+                return  # not a Battery-Emulator
+            pack = self._add(host, data, sub == "info_multi", now)
+        if sub == "info_multi":
+            pack.has_multi = True
+            return
+        pack.update_info(data, now)
+        if pack.role == "pack":
+            model = self.models.setdefault(host, PackModel())
+            for message in model.step(pack, now, self.settings):
+                self.log(message, pack.name, "info", now)
+            model.note_delta_after()
+            self._sample_history(pack, model, now)
+            self.dirty = True
+
+    def _add(self, host: str, data: dict[str, Any], multi: bool, now: float) -> Pack:
+        total = data.get("total_capacity")
+        is_controller = multi or (isinstance(total, (int, float)) and total > 30000)
+        role = "controller" if is_controller else "pack"
+        controllers = [p.topic for p in self.packs.values() if p.role == "controller"]
+        pack = Pack(host, None, role, None if is_controller or len(controllers) != 1 else controllers[0])
+        if host in self._pending_lwt:
+            pack.update_status(self._pending_lwt.pop(host))
+        self.packs[host] = pack
+        if is_controller:
+            for other in self.packs.values():
+                if other.role == "pack" and other.controller is None:
+                    other.controller = host
+        self.log(f"found emulator {host} ({role})", None, "info", now)
+        self.dirty = True
+        return pack
+
+    def _sample_history(self, pack: Pack, model: PackModel, now: float) -> None:
+        if now - self.history_at.get(pack.topic, 0.0) < HISTORY_EVERY_S:
+            return
+        self.history_at[pack.topic] = now
+        asleep = pack.sleeping
+        valid = pack.cells_valid and not asleep
+        row = [
+            round(now),
+            pack.cell_min_v if valid else None,
+            pack.cell_max_v if valid else None,
+            pack.delta_mv if valid else None,
+            pack.soc if not asleep else None,
+            1 if asleep else 0,
+            round(model.energy_wh / 1000.0, 3) if model.energy_wh is not None else None,
+        ]
+        self.history.setdefault(pack.topic, deque(maxlen=HISTORY_KEPT)).append(row)
+
+    # --- figures -----------------------------------------------------------------------------------------------
+
+    def pack_list(self) -> list[Pack]:
+        return [p for p in self.packs.values() if p.role == "pack"]
+
+    def controller_of(self, pack: Pack | None = None) -> Pack | None:
+        if pack is not None and pack.controller in self.packs:
+            return self.packs[pack.controller]
+        controllers = [p for p in self.packs.values() if p.role == "controller"]
+        return controllers[0] if len(controllers) == 1 else None
+
+    def status(self, pack: Pack, now: float) -> str:
+        """offline / balancing / fault / paused / waiting_to_reconnect / online. Only 'online' counts as in."""
+        if not pack.online(now):
+            return "offline"
+        if pack.sleeping:
+            return "balancing"
+        if pack.faulted:
+            return "fault"
+        if pack.paused:
+            return "paused"
+        if self.waiting_since.get(pack.topic) is not None and now - self.waiting_since[pack.topic] >= WAITING_S:
+            return "waiting_to_reconnect"
+        return "online"
+
+    def voltage_gap(self, pack: Pack, now: float) -> float | None:
+        others = [
+            p.voltage
+            for p in self.pack_list()
+            if p.topic != pack.topic and p.voltage is not None and p.online(now) and not p.sleeping and not p.paused
+        ]
+        if pack.voltage is None or not others:
+            return None
+        return round(pack.voltage - median(others), 2)
+
+    def _update_waiting(self, now: float) -> None:
+        """A pack is left out when the others carry current and it does not, or its voltage is too far off."""
+        for pack in self.pack_list():
+            if not pack.online(now) or pack.sleeping or pack.paused or pack.faulted:
+                self.waiting_since.pop(pack.topic, None)
+                continue
+            others = [p for p in self.pack_list() if p.topic != pack.topic and p.online(now) and not p.sleeping and not p.paused]
+            others_current = sum(abs(p.current or 0.0) for p in others)
+            idle = abs(pack.current or 0.0) < PACK_IDLE_A
+            gap = self.voltage_gap(pack, now)
+            out = idle and ((others_current > SYSTEM_CURRENT_A) or (gap is not None and abs(gap) > JOIN_GAP_V))
+            if out:
+                self.waiting_since.setdefault(pack.topic, now)
+            else:
+                self.waiting_since.pop(pack.topic, None)
+
+    def capacity_kwh(self, pack: Pack) -> tuple[float, str]:
+        model = self.models.get(pack.topic) or PackModel()
+        wh, source = model.capacity(pack)
+        return wh / 1000.0, source
+
+    def system(self, now: float) -> dict[str, Any]:
+        packs = self.pack_list()
+        online_kwh = total_kwh = stored_kwh = 0.0
+        out: list[str] = []
+        for pack in packs:
+            cap, _ = self.capacity_kwh(pack)
+            total_kwh += cap
+            if self.status(pack, now) == "online":
+                online_kwh += cap
+                model = self.models.get(pack.topic)
+                if model and model.energy_wh is not None:
+                    stored_kwh += model.energy_wh / 1000.0
+            else:
+                out.append(pack.name)
+        controller = self.controller_of()
+        return {
+            "stored_kwh": round(stored_kwh, 2),
+            "stored_soc": round(stored_kwh / online_kwh * 100.0, 1) if online_kwh else None,
+            "capacity_online_kwh": round(online_kwh, 2),
+            "capacity_total_kwh": round(total_kwh, 2),
+            "capacity_missing_kwh": round(total_kwh - online_kwh, 2),
+            "packs_out": out,
+            "reserve_kwh": round(online_kwh * self.settings.reserve_pct / 100.0, 2),
+            "controller": controller.to_dict(now) if controller else None,
+        }
+
+    # --- the periodic work -------------------------------------------------------------------------------------
+
+    async def tick(self, now: float | None = None) -> None:
+        if self._tick_lock is None:
+            self._tick_lock = asyncio.Lock()
+        async with self._tick_lock:  # the loop and a button press may both tick
+            await self._tick(now or time.time())
+
+    async def _tick(self, now: float) -> None:
+        self._update_waiting(now)
+        await self._refresh_forecast(now)
+        await self._refresh_compare(now)
+        self._run_session(now)
+        self._run_plan(now)
+        self._run_rejoin(now)
+        await self._send_queue(now)
+        if self.dirty and now - self.saved_at >= SAVE_EVERY_S:
+            self.save()
+            self.saved_at = now
+        for listener in list(self.listeners):
+            listener()
+
+    async def _refresh_forecast(self, now: float) -> None:
+        if self.ha_get is None or now - self.forecast_at < FORECAST_EVERY_S:
+            return
+        self.forecast_at = now
+        rates = await self.ha_get(self.settings.predbat_rates_entity)
+        soc = await self.ha_get(self.settings.predbat_soc_entity)
+        if not rates or not soc:
+            self.forecast_error = "Predbat's forecast could not be read"
+            return  # keep the last good one
+        attrs = soc.get("attributes") or {}
+        soc_max = attrs.get("soc_max")
+        self.forecast = Forecast(
+            parse_series((rates.get("attributes") or {}).get("results")),
+            parse_series(attrs.get("results")),
+            float(soc_max) if isinstance(soc_max, (int, float)) and soc_max > 0 else None,
+        )
+        self.forecast_error = None
+
+    async def _refresh_compare(self, now: float) -> None:
+        if self.ha_get is None or not self.settings.compare_entity or now - self.compare_at < COMPARE_EVERY_S:
+            return
+        self.compare_at = now
+        state = await self.ha_get(self.settings.compare_entity)
+        if state:
+            self.compare = {
+                "entity": self.settings.compare_entity,
+                "state": state.get("state"),
+                "unit": (state.get("attributes") or {}).get("unit_of_measurement"),
+            }
+
+    def _views(self, now: float) -> list[PackView]:
+        return [
+            PackView(p.topic, p.online(now), p.voltage, self.status(p, now) == "online", p.faulted, p.sleeping)
+            for p in self.pack_list()
+        ]
+
+    def _others_in(self, pack: Pack, now: float) -> bool:
+        others = [p for p in self.pack_list() if p.topic != pack.topic]
+        return bool(others) and all(self.status(p, now) == "online" for p in others)
+
+    def _expensive_now(self, now: float) -> bool:
+        if not self.forecast:
+            return False
+        dt = datetime.fromtimestamp(now).astimezone()
+        threshold = price_threshold(self.forecast, dt, self.settings.price_margin)
+        price = self.forecast.price_at(dt)
+        return threshold is not None and price is not None and price > threshold
+
+    # --- balancing session -------------------------------------------------------------------------------------
+
+    def _run_session(self, now: float) -> None:
+        # A balancing nobody here started (the emulator's own page): follow it, so only one runs at a time
+        if self.session is None:
+            for pack in self.pack_list():
+                if pack.online(now) and pack.sleeping:
+                    model = self.models.get(pack.topic)
+                    start = model.sleep_since if model and model.sleep_since else now
+                    self.session = {"pack": pack.topic, "start": start, "planned_end": None, "by": "external", "confirmed": True, "stop_sent": None}
+                    self.log("balancing started outside the pilot, following it", pack.name, "info", now)
+                    break
+            return
+
+        pack = self.packs.get(self.session["pack"])
+        if pack is None:
+            self.session = None
+            return
+        if pack.online(now) and pack.sleeping:
+            if not self.session.get("confirmed"):
+                self.session["confirmed"] = True
+                self.log("pack is asleep, balancing", pack.name, "info", now)
+        elif self.session.get("confirmed") and pack.online(now) and not pack.sleeping:
+            self.log("balancing over, the pack is awake", pack.name, "info", now)
+            self.session = None
+            self.dirty = True
+            return
+        elif not self.session.get("confirmed") and now - self.session["start"] > CONFIRM_S:
+            self.log("the pack did not go to sleep after Start balancing - stopped again", pack.name, "warning", now)
+            self._queue(Command(pack.topic, "STOPBALANCING", "1"))
+            self._notify("Balancing did not start", f"{pack.name} did not go to sleep after Start balancing.")
+            self.session = None
+            self.dirty = True
+            return
+
+        planned_end = self.session.get("planned_end")
+        stop_sent = self.session.get("stop_sent")
+        if planned_end and now >= planned_end and stop_sent is None:
+            self.log(f"{self.settings.balancing_hours:.0f} h done, stopping the balancing", pack.name, "info", now)
+            self._queue(Command(pack.topic, "STOPBALANCING", "1"))
+            self.session["stop_sent"] = now
+            self.dirty = True
+        elif stop_sent is not None and pack.sleeping and now - stop_sent > STOP_RETRY_S and not self.session.get("stop_retried"):
+            self._queue(Command(pack.topic, "STOPBALANCING", "1"))
+            self.session["stop_retried"] = True
+            self.log("still asleep after Stop balancing, sent it again", pack.name, "warning", now)
+        elif (
+            stop_sent is None
+            and self.session.get("by") == "auto"
+            and self.settings.auto_balancing
+            and self._expensive_now(now)
+        ):
+            # Expensive now and the packs that are in hold no more than the reserve: give the capacity back
+            sysfig = self.system(now)
+            if sysfig["stored_kwh"] <= sysfig["reserve_kwh"] + 0.5:
+                self.log("expensive hour and the other packs are empty: stopping the balancing early", pack.name, "warning", now)
+                self._queue(Command(pack.topic, "STOPBALANCING", "1"))
+                self.session["stop_sent"] = now
+                self.dirty = True
+
+    def _candidate(self, now: float) -> tuple[Pack, str] | None:
+        best: tuple[float, Pack, str] | None = None
+        for pack in self.pack_list():
+            model = self.models.get(pack.topic)
+            if model is None:
+                continue
+            level, _ = model.need(self.settings, now)
+            if level == "ok":
+                continue
+            score = (2 if level == "needed" else 1) * 1000 + (model.last_delta or 0)
+            if best is None or score > best[0]:
+                best = (score, pack, level)
+        return (best[1], best[2]) if best else None
+
+    def _run_plan(self, now: float) -> None:
+        """Pick the pack that needs it most, find its window, and start it when auto is on."""
+        if self.session is not None or self.rejoin.active:
+            self.plan = None
+            return
+        candidate = self._candidate(now)
+        if candidate is None:
+            self.plan = None
+            return
+        pack, level = candidate
+        sysfig = self.system(now)
+        cap, _ = self.capacity_kwh(pack)
+        window, reason = (None, self.forecast_error or "no forecast from Predbat yet")
+        if self.forecast:
+            window, reason = find_window(
+                self.forecast,
+                datetime.fromtimestamp(now).astimezone(),
+                cap,
+                sysfig["capacity_online_kwh"] if self.status(pack, now) == "online" else sysfig["capacity_online_kwh"] + cap,
+                sysfig["reserve_kwh"],
+                self.settings,
+                cheap_only=(level == "watch"),
+            )
+        self.plan = {"pack": pack.topic, "name": pack.name, "level": level, "window": window.to_dict() if window else None, "reason": reason}
+        if window is None or not (window.start.timestamp() <= now < window.start.timestamp() + 1800):
+            return
+        blocker = self._start_blocker(pack, now)
+        if blocker is None and (pack.soc or 0) < self.settings.start_soc:
+            blocker = f"the pack is at {pack.soc or 0:.0f} %, needs {self.settings.start_soc:.0f} %"
+        if blocker:
+            self.plan["blocked"] = blocker
+            return
+        if not self.settings.auto_balancing:
+            said = f"{pack.topic}@{window.start.isoformat()}"
+            if self.shadow_said != said:
+                self.shadow_said = said
+                self.log("the window is open: would start balancing now (auto is off)", pack.name, "info", now)
+            self.plan["would_start"] = True
+            return
+        self._start_balancing(pack, "auto", now)
+
+    def _start_blocker(self, pack: Pack, now: float) -> str | None:
+        if self.session is not None:
+            return "another balancing is running"
+        if self.rejoin.active:
+            return "the rejoin assist is running"
+        if not self.mqtt_connected():
+            return "MQTT is not connected"
+        if self.status(pack, now) != "online":
+            return f"the pack is {self.status(pack, now)}"
+        if not self._others_in(pack, now):
+            return "not all other packs are in"
+        return None
+
+    def _start_balancing(self, pack: Pack, by: str, now: float) -> None:
+        hours = self.settings.balancing_hours
+        self.session = {"pack": pack.topic, "start": now, "planned_end": now + hours * 3600.0, "by": by, "confirmed": False, "stop_sent": None}
+        self._queue(Command(pack.topic, "STARTBALANCING", "1"))
+        self.log(f"start balancing for {hours:.0f} h ({by})", pack.name, "info", now)
+        self.dirty = True
+
+    # --- rejoin assist -----------------------------------------------------------------------------------------
+
+    def _run_rejoin(self, now: float) -> None:
+        views = self._views(now)
+        controller = self.controller_of()
+        ctrl_topic = controller.topic if controller else None
+        if self.rejoin.active:
+            ctrl_power = controller.power if controller and controller.online(now) else None
+            messages, cmds = self.rejoin.step(views, ctrl_topic, ctrl_power, now, self.settings)
+            for m in messages:
+                self.log(m, None, "warning" if "stopped" in m or "gave up" in m or "did not" in m else "info", now)
+            for c in cmds:
+                self._queue(c)
+            if messages:
+                self.dirty = True
+                if self.rejoin.result and self.rejoin.result != "done":
+                    self._notify("Rejoin assist stopped", self.rejoin.result)
+            return
+        if not self.settings.auto_balancing or self.session is not None:
+            return
+        for pack in self.pack_list():
+            since = self.waiting_since.get(pack.topic)
+            if since is not None and now - since >= REJOIN_AUTO_AFTER_S:
+                self.start_rejoin(pack.topic, now)
+                return
+
+    def start_rejoin(self, topic: str, now: float | None = None) -> str | None:
+        now = now or time.time()
+        if self.session is not None:
+            return "a balancing is running"
+        if not self.mqtt_connected():
+            return "MQTT is not connected"
+        controller = self.controller_of(self.packs.get(topic))
+        error = self.rejoin.start(
+            topic, self._views(now), controller.topic if controller else None, bool(controller and controller.online(now)), now
+        )
+        if error is None:
+            self.log("rejoin assist started", self.packs[topic].name, "info", now)
+            self.dirty = True
+        return error
+
+    # --- commands ----------------------------------------------------------------------------------------------
+
+    def _queue(self, cmd: Command) -> None:
+        self.queue.append(cmd)
+
+    async def _send_queue(self, now: float) -> None:
+        while self.queue and self.publisher and now - self.last_command_at >= COMMAND_GAP_S:
+            cmd = self.queue[0]
+            ok = await self.publisher(f"{cmd.topic}/command/{cmd.command}", cmd.payload)
+            if not ok:
+                return  # kept in the queue, tried again on the next tick
+            self.queue.popleft()
+            self.last_command_at = now
+            name = self.packs[cmd.topic].name if cmd.topic in self.packs else cmd.topic
+            self.log(f"sent {cmd.command}", name, "info", now)
+            return  # one per tick: the gap is kept even when ticks come fast
+
+    def _notify(self, title: str, message: str) -> None:
+        if self.notifier:
+            self._pending_notes.append((title, message))
+
+    async def flush_notes(self) -> None:
+        while self._pending_notes and self.notifier:
+            title, message = self._pending_notes.pop(0)
+            await self.notifier(f"BMW i3 Pilot: {title}", message)
+
+    # --- actions from the web UI and Home Assistant ------------------------------------------------------------
+
+    def action(self, action: str, topic: str | None = None, now: float | None = None) -> str | None:
+        """Returns why it was refused, or None."""
+        now = now or time.time()
+        pack = self.packs.get(topic) if topic else None
+        if action == "start_balancing":
+            if pack is None or pack.role != "pack":
+                return "unknown pack"
+            blocker = self._start_blocker(pack, now)
+            if blocker:
+                return blocker
+            self._start_balancing(pack, "manual", now)
+            return None
+        if action == "stop_balancing":
+            if pack is None or pack.role != "pack":
+                return "unknown pack"
+            self._queue(Command(pack.topic, "STOPBALANCING", "1"))
+            if self.session and self.session["pack"] == pack.topic:
+                self.session["stop_sent"] = now
+            self.log("stop balancing (manual)", pack.name, "info", now)
+            self.dirty = True
+            return None
+        if action == "rejoin_assist":
+            target = topic or next((t for t, s in self.waiting_since.items() if s is not None), None)
+            if target is None:
+                return "no pack is waiting to join"
+            return self.start_rejoin(target, now)
+        if action == "abort_all":
+            if self.session:
+                p = self.packs.get(self.session["pack"])
+                if p:
+                    self._queue(Command(p.topic, "STOPBALANCING", "1"))
+                self.session["stop_sent"] = now
+            controller = self.controller_of()
+            if self.rejoin.active:
+                for c in self.rejoin.abort("abort pressed", self._views(now), controller.topic if controller else None, now):
+                    self._queue(c)
+            elif any(p.paused for p in self.pack_list()):
+                for c in restore_all(self._views(now), controller.topic if controller else None):
+                    self._queue(c)
+            self.log("abort all pressed", None, "warning", now)
+            self.dirty = True
+            return None
+        return f"unknown action {action}"
+
+    def set_pack(self, topic: str, name: str | None, role: str | None, controller: str | None) -> str | None:
+        pack = self.packs.get(topic)
+        if pack is None:
+            return "unknown emulator"
+        if role is not None:
+            if role not in ("pack", "controller", "ignore"):
+                return "role must be pack, controller or ignore"
+            pack.role = role
+        if name is not None and name.strip():
+            pack.name = name.strip()[:40]
+        if controller is not None:
+            pack.controller = controller or None
+        self.dirty = True
+        return None
+
+    def update_settings(self, data: dict[str, Any]) -> list[str]:
+        errors = self.settings.update(data)
+        if not errors:
+            self.log(f"settings changed: {', '.join(data)}", None, "info")
+            self.dirty = True
+        return errors
+
+    # --- what the UI and Home Assistant see --------------------------------------------------------------------
+
+    def snapshot(self, now: float | None = None) -> dict[str, Any]:
+        now = now or time.time()
+        packs = []
+        for pack in self.pack_list():
+            model = self.models.get(pack.topic) or PackModel()
+            cap, source = self.capacity_kwh(pack)
+            level, reason = model.need(self.settings, now)
+            d = pack.to_dict(now)
+            d.update(
+                {
+                    "status": self.status(pack, now),
+                    "capacity_kwh": round(cap, 2),
+                    "capacity_source": source,
+                    "bms_capacity_kwh": round(model.bms_estimate_wh / 1000.0, 2) if model.bms_estimate_wh else None,
+                    "learned_capacity_kwh": round(model.learned_wh / 1000.0, 2) if model.learned_wh else None,
+                    "energy_kwh": round(model.energy_wh / 1000.0, 2) if model.energy_wh is not None else None,
+                    "energy_anchor": model.anchor,
+                    "delta_at_full_mv": model.last_delta,
+                    "delta_daily": model.delta_daily[-14:],
+                    "need": level,
+                    "need_reason": reason,
+                    "last_balanced": model.last_balanced,
+                    "balancing_log": model.balancing_log[-10:],
+                    "voltage_gap": self.voltage_gap(pack, now),
+                }
+            )
+            packs.append(d)
+        session = None
+        if self.session:
+            p = self.packs.get(self.session["pack"])
+            session = {**self.session, "name": p.name if p else self.session["pack"]}
+        return {
+            "version": VERSION,
+            "now": now,
+            "mqtt_connected": self.mqtt_connected(),
+            "settings": self.settings.to_dict(),
+            "system": self.system(now),
+            "packs": packs,
+            "emulators": [p.to_dict(now) for p in self.packs.values() if p.role != "pack"],
+            "session": session,
+            "plan": self.plan,
+            "rejoin": {**self.rejoin.to_dict(), "waiting": [self.packs[t].name for t in self.waiting_since if t in self.packs]},
+            "forecast": self._forecast_view(now),
+            "compare": self.compare,
+            "queue": [c.to_dict() for c in self.queue],
+            "events": list(self.events)[-60:],
+        }
+
+    def _forecast_view(self, now: float) -> dict[str, Any] | None:
+        if not self.forecast:
+            return {"error": self.forecast_error} if self.forecast_error else None
+        start = datetime.fromtimestamp(now - 3600).astimezone()
+        end = datetime.fromtimestamp(now + 36 * 3600).astimezone()
+        return {
+            "rates": [[t.timestamp(), v] for t, v in self.forecast.rates if start <= t <= end],
+            "soc_kwh": [[t.timestamp(), v] for t, v in self.forecast.soc_kwh if start <= t <= end][::3],
+            "soc_max_kwh": self.forecast.soc_max_kwh,
+            "error": self.forecast_error,
+        }
+
+    def history_of(self, topic: str) -> list[list[Any]]:
+        return list(self.history.get(topic, []))

@@ -1,0 +1,107 @@
+"""The user's settings: thresholds and sources, with defaults and limits."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, fields
+from typing import Any
+
+
+@dataclass
+class Settings:
+    # Balancing need, from the cell delta measured near full
+    watch_mv: float = 10.0
+    needed_mv: float = 15.0
+    measure_soc: float = 90.0  # delta only counts above this SoC
+    measure_current_a: float = 5.0  # and below this current (near rest)
+    measure_minutes: float = 10.0  # median over this long
+    max_days_between: int = 90  # needed anyway after this many days
+    # Balancing window
+    start_soc: float = 95.0  # the pack must be this full when it goes out
+    balancing_hours: float = 12.0
+    price_margin: float = 0.10  # an hour is expensive above median * (1 + margin)
+    energy_margin: float = 0.20  # the other packs must cover the expected discharge + this
+    reserve_pct: float = 5.0  # energy the inverter never takes (its minimum SoC)
+    # Rejoin assist
+    rejoin_gap_v: float = 1.2  # the emulator lets a pack join within 1.5 V; a little margin
+    rejoin_timeout_h: float = 6.0
+    # Energy counting
+    charge_efficiency: float = 0.96  # share of the charged DC energy that can be taken out again
+    full_cell_v: float = 4.10
+    full_current_a: float = 3.0
+    empty_cell_v: float = 3.40
+    # Automation (off: recommends and logs what it would do)
+    auto_balancing: bool = False
+    # Home Assistant sources
+    predbat_rates_entity: str = "predbat.rates"
+    predbat_soc_entity: str = "predbat.soc_kw_best"
+    compare_entity: str = ""  # optional, shown next to the stored energy (e.g. the inverter's SoC)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    def update(self, data: dict[str, Any]) -> list[str]:
+        """Apply the known keys that pass their limits. Returns the problems found (nothing is applied then)."""
+        errors: list[str] = []
+        new: dict[str, Any] = {}
+        types = {f.name: f.type for f in fields(self)}
+        for key, value in data.items():
+            if key not in types:
+                errors.append(f"unknown setting {key}")
+                continue
+            current = getattr(self, key)
+            try:
+                if isinstance(current, bool):
+                    if not isinstance(value, bool):
+                        raise ValueError
+                    parsed: Any = value
+                elif isinstance(current, int):
+                    parsed = int(value)
+                elif isinstance(current, float):
+                    parsed = float(value)
+                else:
+                    parsed = str(value).strip()
+            except (TypeError, ValueError):
+                errors.append(f"{key}: wrong type")
+                continue
+            low_high = LIMITS.get(key)
+            if low_high and not (low_high[0] <= parsed <= low_high[1]):
+                errors.append(f"{key}: must be between {low_high[0]} and {low_high[1]}")
+                continue
+            new[key] = parsed
+        merged = {**self.to_dict(), **new}
+        if merged["watch_mv"] > merged["needed_mv"]:
+            errors.append("watch_mv must not be above needed_mv")
+        if errors:
+            return errors
+        for key, value in new.items():
+            setattr(self, key, value)
+        return []
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "Settings":
+        settings = cls()
+        if data:
+            known = {f.name for f in fields(cls)}
+            settings.update({k: v for k, v in data.items() if k in known})
+        return settings
+
+
+LIMITS: dict[str, tuple[float, float]] = {
+    "watch_mv": (3, 200),
+    "needed_mv": (5, 300),
+    "measure_soc": (70, 100),
+    "measure_current_a": (0.5, 30),
+    "measure_minutes": (2, 120),
+    "max_days_between": (7, 365),
+    "start_soc": (80, 100),
+    "balancing_hours": (12, 24),
+    "price_margin": (0, 1),
+    "energy_margin": (0, 2),
+    "reserve_pct": (0, 50),
+    "rejoin_gap_v": (0.3, 1.5),
+    "rejoin_timeout_h": (1, 24),
+    "charge_efficiency": (0.8, 1.0),
+    "full_cell_v": (3.9, 4.2),
+    "full_current_a": (0.5, 20),
+    "empty_cell_v": (3.0, 3.6),
+}
