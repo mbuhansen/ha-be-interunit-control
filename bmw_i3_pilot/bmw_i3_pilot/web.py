@@ -46,6 +46,7 @@ def _json(data: Any, status: int = 200) -> web.Response:
 def make_app(engine: Engine) -> web.Application:
     app = web.Application(middlewares=[guard])
     sockets: set[web.WebSocketResponse] = set()
+    background: set[asyncio.Future] = set()
 
     async def index(_: web.Request) -> web.StreamResponse:
         return web.FileResponse(FRONTEND / "index.html", headers={"Cache-Control": "no-cache"})
@@ -61,8 +62,13 @@ def make_app(engine: Engine) -> web.Application:
             body = await request.json()
         except ValueError:
             return _json({"error": "bad request"}, 400)
+        if not isinstance(body, dict):
+            return _json({"error": "bad request"}, 400)
         error = engine.action(str(body.get("action", "")), body.get("pack"))
-        await engine.tick()  # send what was queued without waiting for the next round
+        # send what was queued without waiting for the next round, but do not make the caller wait for Predbat
+        task = asyncio.ensure_future(engine.tick())
+        background.add(task)
+        task.add_done_callback(background.discard)
         return _json({"ok": error is None, "error": error}, 200 if error is None else 409)
 
     async def settings(request: web.Request) -> web.Response:
@@ -80,6 +86,8 @@ def make_app(engine: Engine) -> web.Application:
         try:
             body = await request.json()
         except ValueError:
+            return _json({"error": "bad request"}, 400)
+        if not isinstance(body, dict):
             return _json({"error": "bad request"}, 400)
         error = engine.set_pack(str(body.get("topic", "")), body.get("name"), body.get("role"), body.get("controller"))
         engine.save()

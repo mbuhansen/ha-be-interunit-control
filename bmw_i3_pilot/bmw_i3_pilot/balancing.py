@@ -22,21 +22,25 @@ class Forecast:
     soc_kwh: list[tuple[datetime, float]]  # sorted by time
     soc_max_kwh: float | None
 
+    def __post_init__(self) -> None:
+        self._rate_times = [p[0] for p in self.rates]
+        self._soc_times = [p[0] for p in self.soc_kwh]
+
     def price_at(self, t: datetime) -> float | None:
-        return _value_at(self.rates, t, max_age=timedelta(hours=1))
+        return _value_at(self.rates, self._rate_times, t, max_age=timedelta(hours=1))
 
     def soc_at(self, t: datetime) -> float | None:
-        return _value_at(self.soc_kwh, t, max_age=timedelta(hours=6))
+        return _value_at(self.soc_kwh, self._soc_times, t, max_age=timedelta(hours=6))
 
     @property
     def rates_end(self) -> datetime | None:
         return self.rates[-1][0] + STEP if self.rates else None
 
 
-def _value_at(series: list[tuple[datetime, float]], t: datetime, max_age: timedelta) -> float | None:
+def _value_at(series: list[tuple[datetime, float]], times: list[datetime], t: datetime, max_age: timedelta) -> float | None:
     if not series:
         return None
-    i = bisect_right([p[0] for p in series], t) - 1
+    i = bisect_right(times, t) - 1
     if i < 0:
         return None
     when, value = series[i]
@@ -74,7 +78,8 @@ def price_threshold(forecast: Forecast, now: datetime, margin: float) -> float |
     prices = [v for t, v in forecast.rates if now - STEP < t <= now + HORIZON]
     if len(prices) < 8:
         return None
-    return median(prices) * (1.0 + margin)
+    mid = median(prices)
+    return mid + abs(mid) * margin  # also right when prices go negative
 
 
 def check_window(

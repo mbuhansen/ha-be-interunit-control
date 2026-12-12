@@ -42,6 +42,7 @@ PACK_IDLE_A = 0.3
 START_STALE_S = 60.0  # a Start balancing that could not be sent within this is dropped
 HELD_RETRY_S = 900.0  # a pack the pilot opened and let in again, still carrying nothing: RESUME again after this
 HELD_TRIES = 12
+AUTO_AGAIN_AFTER_S = 24 * 3600.0  # auto: a pack whose balancing just ended (or was stopped) waits this long
 REJOIN_COOLDOWN_S = 3 * 3600.0  # auto: no new rejoin assist this long after one failed
 
 Publisher = Callable[[str, str], Awaitable[bool]]
@@ -75,6 +76,7 @@ class Engine:
         # Emulators the pilot opened (STOP) or paused: {"at": when RESUME went out or None, "tries": n}
         self.held: dict[str, dict[str, Any]] = dict(state.get("held") or {})
         self.urgent = False  # save at the end of this tick
+        self.session_ended: dict[str, float] = dict(state.get("session_ended") or {})
         self.multi_sleep_said = False
         self.last_command_at = 0.0
         self.forecast: Forecast | None = None
@@ -119,6 +121,7 @@ class Engine:
                 "events": list(self.events),
                 "queue": [c.to_dict() for c in self.queue],
                 "held": self.held,
+                "session_ended": self.session_ended,
             },
         )
         self.store.save("history", {t: list(v) for t, v in self.history.items()})
@@ -257,6 +260,10 @@ class Engine:
         if pack.voltage is None or not others:
             return None
         return round(pack.voltage - median(others), 2)
+
+    def _waiting(self, now: float) -> list[str]:
+        """Packs that have looked left out long enough to count as waiting to reconnect."""
+        return [t for t, since in self.waiting_since.items() if t in self.packs and now - since >= WAITING_S]
 
     def _update_waiting(self, now: float) -> None:
         """A pack is left out when the others carry current and it does not, or its voltage is too far off."""
@@ -418,7 +425,7 @@ class Engine:
 
         pack = self.packs.get(self.session["pack"])
         if pack is None:
-            self.session = None
+            self._end_session(now)
             return
         if pack.online(now) and pack.sleeping:
             if not self.session.get("confirmed"):
@@ -426,14 +433,19 @@ class Engine:
                 self.log("pack is asleep, balancing", pack.name, "info", now)
         elif self.session.get("confirmed") and pack.online(now) and not pack.sleeping:
             self.log("balancing over, the pack is awake", pack.name, "info", now)
-            self.session = None
+            self._end_session(now)
+            self.dirty = self.urgent = True
+            return
+        elif not self.session.get("confirmed") and self.session.get("stop_sent") is not None:
+            self.log("stopped before the pack went to sleep", pack.name, "info", now)
+            self._end_session(now)
             self.dirty = self.urgent = True
             return
         elif not self.session.get("confirmed") and now - self.session["start"] > CONFIRM_S:
             self.log("the pack did not go to sleep after Start balancing - stopped again", pack.name, "warning", now)
             self._queue(Command(pack.topic, "STOPBALANCING", "1"))
             self._notify("Balancing did not start", f"{pack.name} did not go to sleep after Start balancing.")
-            self.session = None
+            self._end_session(now)
             self.dirty = self.urgent = True
             return
 
@@ -461,6 +473,11 @@ class Engine:
                 self._queue(Command(pack.topic, "STOPBALANCING", "1"))
                 self.session["stop_sent"] = now
                 self.dirty = True
+
+    def _end_session(self, now: float) -> None:
+        if self.session:
+            self.session_ended[self.session["pack"]] = now
+        self.session = None
 
     def _candidate(self, now: float) -> tuple[Pack, str] | None:
         best: tuple[float, Pack, str] | None = None
@@ -507,6 +524,10 @@ class Engine:
             blocker = f"the pack is at {pack.soc or 0:.0f} %, needs {self.settings.start_soc:.0f} %"
         if blocker:
             self.plan["blocked"] = blocker
+            return
+        ended = self.session_ended.get(pack.topic)
+        if ended is not None and now - ended < AUTO_AGAIN_AFTER_S:
+            self.plan["blocked"] = "its last balancing ended less than 24 h ago"
             return
         if not self.settings.auto_balancing:
             said = f"{pack.topic}@{window.start.isoformat()}"
@@ -616,7 +637,7 @@ class Engine:
                 self.queue.popleft()
                 self.log("Start balancing could not be sent in time - dropped", name, "warning", now)
                 if self.session and self.session["pack"] == cmd.topic and not self.session.get("confirmed"):
-                    self.session = None
+                    self._end_session(now)
                 self.dirty = self.urgent = True
                 continue
             ok = await self.publisher(f"{cmd.topic}/command/{cmd.command}", cmd.payload)
@@ -653,6 +674,10 @@ class Engine:
             if done:
                 del self.held[topic]
                 self.dirty = True
+                continue
+            others = [p for p in self.pack_list() if p.topic != topic and p.online(now) and not p.sleeping]
+            if sum(abs(p.current or 0.0) for p in others) < SYSTEM_CURRENT_A:
+                h["at"] = now  # no load on the system: an idle pack proves nothing, look again later
                 continue
             if now - h["at"] >= HELD_RETRY_S:
                 h["tries"] = h.get("tries", 0) + 1
@@ -698,7 +723,7 @@ class Engine:
             self.dirty = True
             return None
         if action == "rejoin_assist":
-            target = topic or next((t for t, s in self.waiting_since.items() if s is not None), None)
+            target = topic or next((t for t in self._waiting(now)), None)
             if target is None:
                 return "no pack is waiting to join"
             return self.start_rejoin(target, now)
@@ -723,6 +748,8 @@ class Engine:
         pack = self.packs.get(topic)
         if pack is None:
             return "unknown emulator"
+        if any(v is not None and not isinstance(v, str) for v in (name, role, controller)):
+            return "name, role and controller must be text"
         if role is not None:
             if role not in ("pack", "controller", "ignore"):
                 return "role must be pack, controller or ignore"
@@ -785,7 +812,7 @@ class Engine:
             "emulators": [p.to_dict(now) for p in self.packs.values() if p.role != "pack"],
             "session": session,
             "plan": self.plan,
-            "rejoin": {**self.rejoin.to_dict(), "waiting": [self.packs[t].name for t in self.waiting_since if t in self.packs]},
+            "rejoin": {**self.rejoin.to_dict(), "waiting": [self.packs[t].name for t in self._waiting(now)]},
             "forecast": self._forecast_view(now),
             "compare": self.compare,
             "queue": [c.to_dict() for c in self.queue],

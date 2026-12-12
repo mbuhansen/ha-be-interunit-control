@@ -240,3 +240,30 @@ def test_controller_seen_first_as_a_pack_is_corrected(tmp_path):
     e.on_mqtt("ctrl/info_multi", b"{}", T0 + 1)
     assert e.packs["ctrl"].role == "controller"
     assert "ctrl" not in e.models
+
+
+def test_watch_above_the_default_needed_survives_a_restart():
+    from bmw_i3_pilot.settings import Settings
+
+    s = Settings.from_dict({"watch_mv": 20, "needed_mv": 30})
+    assert (s.watch_mv, s.needed_mv) == (20, 30)
+
+
+def test_stop_before_sleep_ends_quietly(tmp_path):
+    e, sent = setup(tmp_path)
+    notes = []
+    e.notifier = lambda *a: notes.append(a)
+    assert e.action("start_balancing", PACKS[0], T0) is None
+    drain(e, T0)
+    assert e.action("stop_balancing", PACKS[0], T0 + 60) is None
+    run(e, T0 + 61)
+    assert e.session is None and not e._pending_notes
+    assert PACKS[0] in e.session_ended
+
+
+def test_negative_prices_threshold():
+    from bmw_i3_pilot.balancing import Forecast, price_threshold
+
+    base = datetime(2026, 12, 12, 0, 0).astimezone()
+    f = Forecast([(base + timedelta(minutes=30 * i), -5.0) for i in range(48)], [], None)
+    assert price_threshold(f, base, 0.1) == -4.5

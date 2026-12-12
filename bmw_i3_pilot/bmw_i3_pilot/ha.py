@@ -48,7 +48,9 @@ class HomeAssistant:
             _LOGGER.debug("Could not read %s", entity_id, exc_info=True)
             return None
 
-    async def notify(self, title: str, message: str, notification_id: str = "bmw_i3_pilot") -> None:
+    async def notify(self, title: str, message: str, notification_id: str | None = None) -> None:
+        # one notification per kind: a later alert of another kind must not replace this one
+        notification_id = notification_id or "bmw_i3_pilot_" + "".join(c if c.isalnum() else "_" for c in title.lower())
         try:
             async with self.session.post(
                 f"{self.url}/api/services/persistent_notification/create",
