@@ -9,7 +9,7 @@ const T = {
     none: "ingen", of_total: "af {0} kWh i alt", reserve: "reserve {0} kWh", compare: "Sammenlign: {0}",
     soc: "SoC", capacity: "Brugbar kapacitet", energy: "Lagret", delta_full: "Delta ved fuld", delta_now: "Delta nu",
     voltage: "Spænding", power: "Effekt", gap: "Spændingsforskel", last_bal: "Sidst balanceret", need: "Behov",
-    source: "kilde", learned: "lært", bms: "BMS", soh: "SOH", nominal: "nominel",
+    source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "målt ved fuld", src_counted: "talt",
     st_online: "Online", st_balancing: "Balancerer", st_offline: "Offline", st_fault: "Fejl", st_paused: "Pauset",
     st_waiting_to_reconnect: "Venter på ind-kobling",
     need_ok: "OK", need_watch: "Hold øje", need_needed: "Nødvendig",
@@ -42,7 +42,7 @@ const T = {
     none: "none", of_total: "of {0} kWh in total", reserve: "reserve {0} kWh", compare: "Compare: {0}",
     soc: "SoC", capacity: "Usable capacity", energy: "Stored", delta_full: "Delta at full", delta_now: "Delta now",
     voltage: "Voltage", power: "Power", gap: "Voltage gap", last_bal: "Last balanced", need: "Need",
-    source: "source", learned: "learned", bms: "BMS", soh: "SOH", nominal: "nominal",
+    source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "measured at full", src_counted: "counted",
     st_online: "Online", st_balancing: "Balancing", st_offline: "Offline", st_fault: "Fault", st_paused: "Paused",
     st_waiting_to_reconnect: "Waiting to reconnect",
     need_ok: "OK", need_watch: "Watch", need_needed: "Needed",
@@ -230,7 +230,8 @@ function controllerCard(c) {
 }
 
 function packCard(p) {
-  const src = { learned: t("learned"), bms: t("bms"), soh: t("soh"), nominal: t("nominal") }[p.capacity_source] || p.capacity_source;
+  const src = { full: t("src_full"), counted: t("src_counted"), learned: t("learned"), bms: t("bms"), soh: t("soh"), nominal: t("nominal") }[p.capacity_source] || p.capacity_source;
+  const when = p.capacity_measured_at ? ` ${fmtTime(p.capacity_measured_at)}` : "";
   const socW = Math.max(0, Math.min(100, p.soc || 0));
   return `<div class="card">
     <div class="packhead"><div><h3>${esc(p.name)}</h3><span class="sub">${esc(p.profile_name || "")}</span></div>${badge(STATUS_TONE[p.status] || "", t("st_" + p.status))}</div>
@@ -239,7 +240,7 @@ function packCard(p) {
     ${p.sleeping ? `<p class="sub">${t("frozen")}</p>` : ""}
     <dl class="kv">
       <dt>${t("energy")}</dt><dd>${num(p.energy_kwh, 2)} kWh</dd>
-      <dt>${t("capacity")}</dt><dd>${num(p.capacity_kwh, 2)} kWh <span class="sub">(${esc(src)})</span></dd>
+      <dt>${t("capacity")}</dt><dd>${num(p.capacity_kwh, 2)} kWh <span class="sub">(${esc(src)}${esc(when)})</span></dd>
       <dt>${t("delta_now")}</dt><dd>${p.delta_mv != null ? num(p.delta_mv, 0) + " mV" : "–"}</dd>
       <dt>${t("delta_full")}</dt><dd>${p.delta_at_full_mv != null ? num(p.delta_at_full_mv, 0) + " mV" : "–"}</dd>
       <dt>${t("need")}</dt><dd>${badge(NEED_TONE[p.need] || "", t("need_" + p.need))}</dd>

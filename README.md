@@ -22,8 +22,10 @@ Status: first version, not yet run live.
 - **Packs** are found on MQTT (`<emulator>/info`, `<emulator>/status`). An emulator reporting more than
   30 kWh, or publishing `/info_multi`, is taken as the controller; the role and name of each emulator can be
   changed in the web UI. Any number of packs works.
-- **Usable capacity** per pack: first from the BMS (remaining energy / SoC, median), learned over time from the
-  energy counted between full and a low point (the voltage-based Havrla SoC at rest, or empty).
+- **Usable capacity** per pack is measured: the BMS's capacity at every full charge (remaining energy / SoC at full)
+  and the energy counted between full and empty or rest. The highest measurement of the last 180 days that a second
+  one confirms (within 3 %) is held, so one stray reading never counts and the value follows the pack's ageing down.
+  Until the first two full charges the BMS estimate is shown as preliminary.
 - **Stored energy**: each pack's own DC power is integrated (charged energy × charge efficiency). It is set to the
   capacity when the pack is full (cell max ≥ 4.10 V at low current) and to the SoC when it is empty. Only packs that are
   in count, so a pack that is out takes its energy and capacity with it.

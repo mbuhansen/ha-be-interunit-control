@@ -798,6 +798,8 @@ class Engine:
                     "capacity_source": source,
                     "bms_capacity_kwh": round(model.bms_estimate_wh / 1000.0, 2) if model.bms_estimate_wh else None,
                     "learned_capacity_kwh": round(model.learned_wh / 1000.0, 2) if model.learned_wh else None,
+                    "capacity_measured_at": (model.held_capacity(now) or {}).get("t"),
+                    "capacity_readings": model.cap_readings[-20:],
                     "energy_kwh": round(model.energy_wh / 1000.0, 2) if model.energy_wh is not None else None,
                     "energy_anchor": model.anchor,
                     "delta_at_full_mv": model.last_delta,

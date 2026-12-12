@@ -3,6 +3,7 @@ balancings. Pure logic: time comes in as an argument, so it can be tested withou
 
 from __future__ import annotations
 
+import time
 from datetime import datetime
 from statistics import median
 from typing import Any
@@ -10,6 +11,10 @@ from typing import Any
 from .pack import Pack
 from .settings import Settings
 
+CAP_WINDOW_S = 180 * 86400.0  # the held capacity is the highest confirmed measurement this far back
+CAP_AGREE = 0.03  # a measurement counts once another one lies within 3 % of it
+CAP_SAME_FULL_S = 6 * 3600.0  # full readings closer than this are one and the same full charge
+CAP_READINGS_KEPT = 400
 DELTA_GAP_S = 120.0  # samples further apart than this do not belong to one measurement
 NOMINAL_WH = 22040.0  # without a pack to ask: a BMW i3 94Ah
 CAP_MIN_SHARE, CAP_MAX_SHARE = 0.35, 1.1  # a learned capacity outside this share of nominal is a measuring error
@@ -43,6 +48,8 @@ class PackModel:
         self.learned_wh: float | None = s.get("learned_wh")
         self.learned_n: int = s.get("learned_n", 0)
         self.learned_at: float | None = s.get("learned_at")
+        # Capacity measurements: {"t", "wh", "src": "full" (the BMS at full) or "counted" (Wh counted over a swing)}
+        self.cap_readings: list[dict[str, Any]] = list(s.get("cap_readings", []))
         self.energy_wh: float | None = s.get("energy_wh")
         self.anchor: str | None = s.get("anchor")  # "soc" (first guess), "full", "empty"
         self.anchor_at: float | None = s.get("anchor_at")
@@ -69,6 +76,7 @@ class PackModel:
             "learned_wh": self.learned_wh,
             "learned_n": self.learned_n,
             "learned_at": self.learned_at,
+            "cap_readings": self.cap_readings,
             "energy_wh": self.energy_wh,
             "anchor": self.anchor,
             "anchor_at": self.anchor_at,
@@ -88,10 +96,33 @@ class PackModel:
     def bms_estimate_wh(self) -> float | None:
         return median(self.bms_ratio) if len(self.bms_ratio) >= 3 else None
 
-    def capacity(self, pack: Pack | None = None) -> tuple[float, str]:
-        """Usable capacity in Wh and where it comes from: learned, bms, soh or nominal."""
-        if self.learned_wh:
-            return self.learned_wh, "learned"
+    def held_capacity(self, now: float | None = None) -> dict[str, Any] | None:
+        """The highest confirmed measurement of the last 180 days. As old ones drop out it follows the pack's ageing
+        down; one stray high reading never counts, it needs a second within 3 %."""
+        now = now if now is not None else time.time()
+        recent = [r for r in self.cap_readings if now - r["t"] <= CAP_WINDOW_S]
+        confirmed = [
+            r for r in recent if any(o is not r and abs(o["wh"] - r["wh"]) <= CAP_AGREE * r["wh"] for o in recent)
+        ]
+        return max(confirmed, key=lambda r: r["wh"]) if confirmed else None
+
+    def _add_reading(self, wh: float, now: float, src: str, nominal_wh: float) -> bool:
+        if not (CAP_MIN_SHARE * nominal_wh <= wh <= CAP_MAX_SHARE * nominal_wh):
+            return False
+        last_full = next((r for r in reversed(self.cap_readings) if r["src"] == "full"), None)
+        if src == "full" and last_full is not None and 0 <= now - last_full["t"] < CAP_SAME_FULL_S:
+            last_full["wh"] = round(wh, 1)  # still the same full charge: its latest (settled) value
+        else:
+            self.cap_readings.append({"t": now, "wh": round(wh, 1), "src": src})
+        self.cap_readings = [r for r in self.cap_readings if now - r["t"] <= CAP_WINDOW_S][-CAP_READINGS_KEPT:]
+        return True
+
+    def capacity(self, pack: Pack | None = None, now: float | None = None) -> tuple[float, str]:
+        """Usable capacity in Wh and where it comes from: full (measured at full), counted, bms (preliminary), soh or
+        nominal."""
+        held = self.held_capacity(now)
+        if held:
+            return held["wh"], held["src"]
         if self.bms_estimate_wh:
             return self.bms_estimate_wh, "bms"
         nominal = self.nominal_wh(pack)
@@ -115,6 +146,7 @@ class PackModel:
         self.learned_wh = cap_wh if self.learned_wh is None else (1 - LEARN_WEIGHT) * self.learned_wh + LEARN_WEIGHT * cap_wh
         self.learned_n += 1
         self.learned_at = now
+        self._add_reading(cap_wh, now, "counted", nominal_wh)
         return True
 
     # --- the step on every /info -------------------------------------------------------------------------------
@@ -131,7 +163,7 @@ class PackModel:
             self.recent_delta = []
             return events
 
-        cap, _ = self.capacity(pack)
+        cap, _ = self.capacity(pack, now)
         soc = pack.soc or 0.0
         current = pack.current or 0.0
         power = pack.power or 0.0
@@ -181,13 +213,16 @@ class PackModel:
         empty = cell_min <= pack.profile.empty_cell_v or soc <= 3.0
 
         if full:
+            remaining = pack.remaining_wh
+            if remaining and soc > 0:
+                self._add_reading(remaining / (soc / 100.0), now, "full", self.nominal_wh(pack))
             if self.swing and self.swing.get("from") == "empty" and not self.swing.get("learned"):
                 span = 100.0 - self.swing["soc"]
                 if span >= MIN_SWING_PCT and self._learn(self.swing["net_wh"] / (span / 100.0), now, self.nominal_wh(pack)):
                     events.append(f"capacity learned from empty to full: {self.learned_wh / 1000:.2f} kWh")
             if self.anchor != "full":
                 events.append("full: energy set to the capacity")
-            cap, _ = self.capacity(pack)
+            cap, _ = self.capacity(pack, now)
             self.energy_wh = cap
             self.anchor, self.anchor_at = "full", now
             self.swing = {"from": "full", "soc": 100.0, "net_wh": 0.0, "t": now, "learned": False}
@@ -196,7 +231,7 @@ class PackModel:
                 span = 100.0 - soc
                 if span >= MIN_SWING_PCT and self._learn(-self.swing["net_wh"] / (span / 100.0), now, self.nominal_wh(pack)):
                     events.append(f"capacity learned from full to empty: {self.learned_wh / 1000:.2f} kWh")
-            cap, _ = self.capacity(pack)
+            cap, _ = self.capacity(pack, now)
             if self.anchor != "empty":
                 events.append("empty: energy set from the SoC")
             self.energy_wh = cap * soc / 100.0

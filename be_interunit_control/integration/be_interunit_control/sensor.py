@@ -68,7 +68,8 @@ SYSTEM = [
 
 PACK = [
     Spec("usable_capacity", lambda p: p.get("capacity_kwh"), **KWH, attrs=lambda p: {
-        "source": p.get("capacity_source"), "bms_estimate_kwh": p.get("bms_capacity_kwh"), "learned_kwh": p.get("learned_capacity_kwh")}),
+        "source": p.get("capacity_source"), "measured_at": p.get("capacity_measured_at"),
+        "bms_estimate_kwh": p.get("bms_capacity_kwh"), "learned_kwh": p.get("learned_capacity_kwh")}),
     Spec("stored_energy", lambda p: p.get("energy_kwh"), **KWH, attrs=lambda p: {"anchor": p.get("energy_anchor")}),
     Spec("soc", lambda p: p.get("soc"), PERCENTAGE, SensorDeviceClass.BATTERY, SensorStateClass.MEASUREMENT, 1),
     Spec("delta_at_full", lambda p: p.get("delta_at_full_mv"), UnitOfElectricPotential.MILLIVOLT, SensorDeviceClass.VOLTAGE,

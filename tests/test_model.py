@@ -178,3 +178,39 @@ def test_rate_falls_back_to_the_daily_values_and_marks_done_early():
     rec = m.recommended_hours(8.0)
     assert rec["hours"] == 12.0 and rec["rate_is_minimum"] is True
     assert PackModel().recommended_hours(20.0) is None
+
+
+def _full_charge(m, s, t, remaining, soc=97.0):
+    p = make(info(soc=soc, cell_min=4.09, cell_max=4.11, current=0.5, remaining=remaining), t)
+    m.step(p, t, s)
+    return p
+
+
+def test_capacity_measured_at_full_needs_two_that_agree_and_is_held():
+    s = Settings()
+    m = PackModel()
+    p = _full_charge(m, s, T0, remaining=14550)  # 15.0 kWh
+    assert m.capacity(p, T0)[1] != "full"  # one reading alone does not count
+    _full_charge(m, s, T0 + 600, remaining=14600)  # the same full charge: updated, not a second reading
+    assert len(m.cap_readings) == 1
+    _full_charge(m, s, T0 + 86400, remaining=14700)  # the next day, within 3 %
+    cap, src = m.capacity(p, T0 + 86400)
+    assert src == "full" and abs(cap - 14700 / 0.97) < 1
+    _full_charge(m, s, T0 + 2 * 86400, remaining=21000)  # a stray high reading: no partner, ignored
+    assert abs(m.capacity(p, T0 + 2 * 86400)[0] - 14700 / 0.97) < 1
+    _full_charge(m, s, T0 + 3 * 86400, remaining=14000)  # lower: the max is held
+    assert abs(m.capacity(p, T0 + 3 * 86400)[0] - 14700 / 0.97) < 1
+
+
+def test_held_capacity_follows_ageing_down_after_180_days():
+    m = PackModel()
+    day = 86400
+    m.cap_readings = [
+        {"t": T0, "wh": 15000.0, "src": "full"},
+        {"t": T0 + day, "wh": 14950.0, "src": "full"},
+        {"t": T0 + 150 * day, "wh": 14500.0, "src": "full"},
+        {"t": T0 + 151 * day, "wh": 14480.0, "src": "counted"},
+    ]
+    assert m.held_capacity(T0 + 170 * day)["wh"] == 15000.0
+    held = m.held_capacity(T0 + 200 * day)  # the first two are older than 180 days now
+    assert held["wh"] == 14500.0 and held["src"] == "full"

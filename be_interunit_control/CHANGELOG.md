@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- Renamed to BE Interunit Control. Battery types per pack: BMW i3, generic NMC and generic LFP.
+- Usable capacity is measured and held: the BMS's capacity at each full charge and the energy counted over a large
+  swing. The highest measurement of the last 180 days that a second one confirms (within 3 %) is used, so it follows
+  the pack's ageing down. Until then the BMS estimate is shown as preliminary.
+- Balancing rate: the delta before and after each balancing, in mV per hour, and a recommended balancing time.
+
 ## 0.1.0
 
 - First version: MQTT discovery of the emulators, usable capacity and stored energy per pack, balancing need and
