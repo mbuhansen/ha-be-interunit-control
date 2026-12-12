@@ -4,10 +4,10 @@
   "codeowners": ["@mbuhansen"],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/mbuhansen/ha-bmw-i3-battery-control",
+  "documentation": "https://github.com/mbuhansen/ha-be-interunit-control",
   "integration_type": "service",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/mbuhansen/ha-bmw-i3-battery-control/issues",
+  "issue_tracker": "https://github.com/mbuhansen/ha-be-interunit-control/issues",
   "requirements": [],
   "version": "0.1.0"
 }
