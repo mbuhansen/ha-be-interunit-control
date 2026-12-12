@@ -54,6 +54,10 @@ START_STALE_S = 60.0  # a Start balancing that could not be sent within this is 
 HELD_RETRY_S = 900.0  # a pack the pilot opened and let in again, still carrying nothing: RESUME again after this
 HELD_TRIES = 12
 AUTO_AGAIN_AFTER_S = 24 * 3600.0  # auto: a pack whose balancing just ended (or was stopped) waits this long
+TAPER_CHARGE_W = 300.0  # charging: the controller's power above this
+TAPER_EVERY_S = 60.0  # one step down a minute
+TAPER_DISCHARGE_S = 120.0  # discharging this long ends it
+TAPER_FULL_SOC = 99.9  # the controller reports 100 %: it ends
 REJOIN_COOLDOWN_S = 3 * 3600.0  # auto: no new rejoin assist this long after one failed
 
 Publisher = Callable[[str, str], Awaitable[bool]]
@@ -88,6 +92,10 @@ class Engine:
         self.held: dict[str, dict[str, Any]] = dict(state.get("held") or {})
         self.urgent = False  # save at the end of this tick
         self.session_ended: dict[str, float] = dict(state.get("session_ended") or {})
+        # Charge taper: {"restore": W written back at the end, "limit": W now, "leader", "since", "step_at", ...}
+        self.taper: dict[str, Any] = dict(state.get("taper") or {})
+        if self.taper:
+            self.taper["release"] = "the add-on restarted"  # nothing is known about the time between: give it back
         self.multi_sleep_said = False
         self.last_command_at = 0.0
         self.forecast: Forecast | None = None
@@ -107,6 +115,7 @@ class Engine:
         self.publisher: Publisher | None = None
         self.notifier: Notifier | None = None
         self.ha_get: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None
+        self.ha_call: Callable[[str, str, dict[str, Any]], Awaitable[bool]] | None = None
         self.mqtt_connected: Callable[[], bool] = lambda: False
         self.listeners: list[Callable[[], None]] = []
         self._pending_lwt: dict[str, str] = {}  # LWT heard before the emulator's first /info
@@ -138,6 +147,7 @@ class Engine:
                 "queue": [c.to_dict() for c in self.queue],
                 "held": self.held,
                 "session_ended": self.session_ended,
+                "taper": self.taper,
                 "stop_done": self.stop_done,
             },
         )
@@ -392,6 +402,7 @@ class Engine:
             ("session", self._run_session),
             ("plan", self._run_plan),
             ("rejoin", self._run_rejoin),
+            ("taper", self._run_taper),
             ("held", self._check_held),
             ("queue", self._send_queue),
         ):
@@ -503,6 +514,96 @@ class Engine:
             word = "maximum" if kind == "full" else "minimum"
             self.log(f"the inverter stopped at its {word} SoC ({limit:.0f} %)", None, "info", now)
             self.dirty = self.urgent = True
+
+    # --- charge taper ------------------------------------------------------------------------------------------
+
+    async def _write_charge_rate(self, watts: float) -> bool:
+        if self.ha_call is None or not self.settings.charge_rate_entity:
+            return False
+        return await self.ha_call("number", "set_value", {"entity_id": self.settings.charge_rate_entity, "value": round(watts)})
+
+    def _taper_leader(self, now: float) -> tuple[Pack, float] | None:
+        """The pack ahead of the others: the highest SoC, its highest cell near full, its SoC well above the lowest."""
+        packs = [p for p in self.pack_list() if self.status(p, now) == "online" and p.cells_valid and p.soc is not None]
+        if len(packs) < 2:
+            return None
+        leader = max(packs, key=lambda p: p.soc or 0.0)
+        lead = (leader.soc or 0.0) - min(p.soc or 0.0 for p in packs)
+        if (leader.cell_max_v or 0.0) >= self.settings.taper_cell_v and lead >= self.settings.taper_lead_pct:
+            return leader, lead
+        return None
+
+    async def _run_taper(self, now: float) -> None:
+        """Near full, a pack ahead of the others gets the charge rate lowered step by step, never raised again until
+        the controller reports 100 % or the system discharges; then the rate it had is written back."""
+        s, tp = self.settings, self.taper
+        controller = self.controller_of()
+        online = bool(controller and controller.online(now))
+        power = (controller.power or 0.0) if online else 0.0
+        floor = s.taper_min_w_pack * max(1, sum(1 for p in self.pack_list() if self.status(p, now) == "online"))
+        if tp:
+            reason = tp.get("release")
+            if reason is None and not s.taper_enabled:
+                reason = "switched off"
+            if reason is None and not online:
+                reason = "the controller is offline"
+            if reason is None and (controller.get("SOC") or 0.0) >= TAPER_FULL_SOC:
+                reason = "the controller reports 100 %"
+            if reason is None:
+                if power < -TAPER_CHARGE_W:
+                    tp["discharge_since"] = tp.get("discharge_since") or now
+                    if now - tp["discharge_since"] >= TAPER_DISCHARGE_S:
+                        reason = "the system discharges"
+                else:
+                    tp.pop("discharge_since", None)
+            if reason is not None:
+                if now - tp.get("release_tried", 0.0) < TAPER_EVERY_S:
+                    return
+                tp["release_tried"] = now
+                if await self._write_charge_rate(tp["restore"]):
+                    self.log(f"charge taper ended ({reason}): charge rate back to {tp['restore']:.0f} W", None, "info", now)
+                    self.taper = {}
+                else:
+                    tp["release"] = reason
+                    self.log(f"charge taper: could not write the charge rate back ({tp['restore']:.0f} W), trying again", None, "warning", now)
+                self.dirty = self.urgent = True
+                return
+            found = self._taper_leader(now)
+            if found is None or now - tp.get("step_at", 0.0) < TAPER_EVERY_S or power <= TAPER_CHARGE_W:
+                return
+            leader, lead = found
+            target = max(floor, (power * s.taper_step) // 100 * 100)
+            if target < tp["limit"] and await self._write_charge_rate(target):
+                self.log(
+                    f"{leader.name} is ahead ({leader.cell_max_v:.3f} V, +{lead:.1f} %): charge rate {tp['limit']:.0f} → {target:.0f} W",
+                    leader.name, "info", now,
+                )
+                tp.update(limit=target, leader=leader.topic)
+                self.dirty = True
+            tp["step_at"] = now
+            return
+        if not s.taper_enabled or not online or power <= TAPER_CHARGE_W or self.ha_get is None:
+            return
+        found = self._taper_leader(now)
+        if found is None:
+            return
+        state = await self.ha_get(s.charge_rate_entity)
+        try:
+            restore = float(state["state"]) if state else None
+        except (KeyError, TypeError, ValueError):
+            restore = None
+        if restore is None:
+            return  # the rate to give back must be known first
+        leader, lead = found
+        target = max(floor, (power * s.taper_step) // 100 * 100)
+        if target >= restore or not await self._write_charge_rate(target):
+            return
+        self.taper = {"restore": restore, "limit": target, "leader": leader.topic, "since": now, "step_at": now}
+        self.log(
+            f"{leader.name} is ahead ({leader.cell_max_v:.3f} V, +{lead:.1f} %): charge taper on, charge rate {restore:.0f} → {target:.0f} W",
+            leader.name, "info", now,
+        )
+        self.dirty = self.urgent = True
 
     def _views(self, now: float) -> list[PackView]:
         return [
@@ -970,6 +1071,7 @@ class Engine:
             "forecast": self._forecast_view(now),
             "compare": self.compare,
             "inverter": self.inverter,
+            "taper": {k: v for k, v in self.taper.items() if k in ("restore", "limit", "leader", "since", "release")},
             "queue": [c.to_dict() for c in self.queue],
             "events": list(self.events)[-60:],
         }

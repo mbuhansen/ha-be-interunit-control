@@ -113,6 +113,9 @@
     "switch": {
       "auto_balancing": {
         "name": "Automatisk balancering"
+      },
+      "charge_taper": {
+        "name": "Bremse ladning ved fuld"
       }
     },
     "number": {

@@ -48,6 +48,23 @@ class HomeAssistant:
             _LOGGER.debug("Could not read %s", entity_id, exc_info=True)
             return None
 
+    async def call(self, domain: str, service: str, data: dict[str, Any]) -> bool:
+        """Call a Home Assistant service. True when it was accepted."""
+        try:
+            async with self.session.post(
+                f"{self.url}/api/services/{domain}/{service}",
+                headers=self._headers,
+                json=data,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as r:
+                if r.status >= 400:
+                    _LOGGER.warning("%s.%s not accepted (%s)", domain, service, r.status)
+                    return False
+                return True
+        except (aiohttp.ClientError, TimeoutError):
+            _LOGGER.warning("%s.%s failed", domain, service, exc_info=True)
+            return False
+
     async def notify(self, title: str, message: str, notification_id: str | None = None) -> None:
         # one notification per kind: a later alert of another kind must not replace this one
         notification_id = notification_id or "be_interunit_control_" + "".join(c if c.isalnum() else "_" for c in title.lower())

@@ -36,6 +36,11 @@ Status: first version, not yet run live.
   reaches Predbat. The pack's SoC is used once, as a first guess before the first fixed point.
 - **Cell monitor**: with "send all cell voltages" on in Battery-Emulator, every cell of every pack as bars, to see
   which cells and modules are out of line.
+- **Charge taper near full** (switch, off by default): while charging, when one pack is ahead of the others (its SoC
+  3 points above the lowest pack's) and its highest cell reaches 4.095 V, the inverter's charge rate
+  (`number.plenticore_l_g3_set_charge_rate`) is lowered each minute to 70 % of the charge power that flows, never
+  below 400 W per pack and never raised again, until the controller reports 100 % or the system discharges. Then the
+  rate it had is written back, also after an add-on restart.
 - **Check against the BMS**: next to each figure, the BMS's own (its SoC times the capacity) and the difference, per
   pack and for the system (`sensor.be_interunit_control_bms_difference`), so it can be followed over time how far
   apart they are.

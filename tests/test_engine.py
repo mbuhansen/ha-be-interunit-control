@@ -386,3 +386,89 @@ def test_every_cell_voltage_is_kept_from_spec_data(tmp_path):
     e.on_mqtt(f"{PACKS[0]}/info", raw(info(balancing="Active")), T0 + 60)
     e.on_mqtt(f"{PACKS[0]}/spec_data", raw({"cell_voltages": [3.7] * 96}), T0 + 60)
     assert e.packs[PACKS[0]].cells[0] == 4.01 and e.packs[PACKS[0]].cells_at == T0
+
+
+def taper_setup(tmp_path, rate="11900"):
+    e, _ = setup(tmp_path)
+    e.settings.taper_enabled = True
+    writes = []
+    states = {"number.plenticore_l_g3_set_charge_rate": {"state": rate}}
+
+    async def ha_get(entity):
+        return states.get(entity)
+
+    async def ha_call(domain, service, data):
+        writes.append((domain, service, data["entity_id"], data["value"]))
+        states[data["entity_id"]] = {"state": str(data["value"])}
+        return True
+
+    e.ha_get, e.ha_call = ha_get, ha_call
+    return e, writes
+
+
+def charge(e, t, lead_cell=4.096, lead_soc=97.0, power=6000.0, ctrl_soc=96.0):
+    feed(e, t, currents=(10.0, 10.0, 10.0), ctrl_power=power, ctrl_soc=ctrl_soc,
+         **{PACKS[0]: {"soc": lead_soc, "cell_max": lead_cell, "cell_min": lead_cell - 0.010},
+            PACKS[1]: {"soc": 92.0, "cell_max": 4.07, "cell_min": 4.06},
+            PACKS[2]: {"soc": 93.0, "cell_max": 4.07, "cell_min": 4.06}})
+
+
+def test_charge_taper_lowers_only_and_gives_the_rate_back_at_100(tmp_path):
+    e, writes = taper_setup(tmp_path)
+    charge(e, T0, lead_cell=4.090)  # not yet at 4.095
+    run(e, T0)
+    assert writes == []
+    charge(e, T0 + 10)
+    run(e, T0 + 10)
+    assert writes[-1][3] == 4200 and e.taper["restore"] == 11900  # 70 % of 6000 W
+    charge(e, T0 + 30, power=4000)
+    run(e, T0 + 30)
+    assert len(writes) == 1  # one step a minute
+    charge(e, T0 + 80, power=4000)
+    run(e, T0 + 80)
+    assert writes[-1][3] == 2800
+    charge(e, T0 + 150, power=6000)  # more power again: never raised
+    run(e, T0 + 150)
+    assert writes[-1][3] == 2800
+    for i in range(6):
+        charge(e, T0 + 220 + i * 70, power=1000)
+        run(e, T0 + 220 + i * 70)
+    assert writes[-1][3] == 1200  # never below 400 W per pack
+    charge(e, T0 + 800, power=200, ctrl_soc=100.0)
+    run(e, T0 + 800)
+    assert writes[-1][3] == 11900 and e.taper == {}
+
+
+def test_charge_taper_needs_a_pack_ahead_and_ends_on_discharge(tmp_path):
+    e, writes = taper_setup(tmp_path)
+    charge(e, T0, lead_soc=94.0)  # only 1 point ahead of the lowest
+    run(e, T0)
+    assert writes == []
+    charge(e, T0 + 10)
+    run(e, T0 + 10)
+    assert e.taper
+    charge(e, T0 + 20, power=-2000)
+    run(e, T0 + 20)
+    charge(e, T0 + 150, power=-2000)
+    run(e, T0 + 150)
+    assert writes[-1][3] == 11900 and e.taper == {}
+
+
+def test_charge_taper_gives_the_rate_back_after_a_restart_or_when_switched_off(tmp_path):
+    e, writes = taper_setup(tmp_path)
+    charge(e, T0)
+    run(e, T0)
+    assert e.taper
+    e.save()
+    e2 = Engine(Store(tmp_path), now=T0 + 30)
+    e2.ha_get, e2.ha_call = e.ha_get, e.ha_call
+    e2.publisher, e2.mqtt_connected = e.publisher, e.mqtt_connected
+    charge(e2, T0 + 30)
+    run(e2, T0 + 30)
+    assert writes[-1][3] == 11900 and e2.taper == {}
+    charge(e2, T0 + 100)
+    run(e2, T0 + 100)
+    assert e2.taper  # on again: still ahead
+    e2.settings.taper_enabled = False
+    run(e2, T0 + 200)
+    assert writes[-1][3] == 11900 and e2.taper == {}

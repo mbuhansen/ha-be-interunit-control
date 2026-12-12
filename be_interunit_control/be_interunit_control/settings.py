@@ -23,6 +23,13 @@ class Settings:
     # Energy counting
     inverter_max_soc: float = 100.0  # the inverter's maximum SoC: stopped there, the packs are full
     inverter_min_soc: float = 5.0  # the inverter's usual minimum SoC: stopped there, the stored energy is 0
+    # Charge taper: near full, a pack that is ahead of the others gets the inverter's charge rate lowered (off by default)
+    taper_enabled: bool = False
+    taper_cell_v: float = 4.095  # the leading pack's highest cell at or above this
+    taper_lead_pct: float = 3.0  # and its SoC this many points above the lowest pack's
+    taper_step: float = 0.7  # each minute: this share of the charge power that flows
+    taper_min_w_pack: float = 400.0  # never below this per pack that is in
+    charge_rate_entity: str = "number.plenticore_l_g3_set_charge_rate"
     # Automation (off: recommends and logs what it would do)
     auto_balancing: bool = False
     # Home Assistant sources
@@ -99,6 +106,10 @@ LIMITS: dict[str, tuple[float, float]] = {
     "price_margin": (0, 1),
     "energy_margin": (0, 2),
     "inverter_min_soc": (0, 50),
+    "taper_cell_v": (3.3, 4.25),
+    "taper_lead_pct": (0.5, 20),
+    "taper_step": (0.3, 0.95),
+    "taper_min_w_pack": (100, 3000),
     "inverter_power_factor": (-1000, 1000),
     "inverter_max_soc": (50, 100),
 }

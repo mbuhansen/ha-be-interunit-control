@@ -42,6 +42,7 @@ async def main() -> None:
         if ha:
             engine.ha_get = ha.get_state
             engine.notifier = ha.notify
+            engine.ha_call = ha.call
         else:
             _LOGGER.warning("No Home Assistant API (set HA_URL and HA_TOKEN): no Predbat forecast, no notifications")
 

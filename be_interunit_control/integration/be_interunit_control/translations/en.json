@@ -113,6 +113,9 @@
     "switch": {
       "auto_balancing": {
         "name": "Auto balancing"
+      },
+      "charge_taper": {
+        "name": "Charge taper near full"
       }
     },
     "number": {

@@ -4,6 +4,8 @@
 // ---------- language ----------------------------------------------------------------------------------------
 const T = {
   da: {
+    taper: "Bremse ladning ved fuld", taper_hint: "Når én pakke er foran de andre og dens højeste celle når grænsen, sættes inverterens ladeeffekt ned hvert minut (aldrig op), til controlleren melder 100 % eller systemet aflader. Så skrives den gamle værdi tilbage.",
+    taper_on: "Aktiv: {0} W (før {1} W), {2} er foran", taper_off: "Ikke aktiv", g_taper: "Bremse ladning ved fuld",
     monitor: "Cellemonitor", cm_none: "Ingen cellespændinger endnu. Slå \"send alle cellespændinger\" til i MQTT-indstillingerne i Battery-Emulator; de kommer én gang i minuttet.",
     cm_frozen: "Pakken sover (balancerer) og sender ikke: de sidste rigtige værdier vises.", cm_soc_note: "Målt ved {0} % SoC: skævheden er mest retvisende over 90 %.",
     cm_avg: "Gennemsnit", cm_high: "Højeste", cm_low: "Laveste", cm_sd: "Spredning", cm_measured: "Målt", cm_missing: "{0} celler uden måling", cm_cell: "Celle", cm_module: "modul",
@@ -41,6 +43,8 @@ const T = {
     sec: "sek", ago: "{0} siden", never: "aldrig", dir_charge: "opladning", dir_discharge: "afladning",
   },
   en: {
+    taper: "Charge taper near full", taper_hint: "When one pack is ahead of the others and its highest cell reaches the limit, the inverter's charge rate is lowered each minute (never raised) until the controller reports 100 % or the system discharges. Then the old value is written back.",
+    taper_on: "Active: {0} W (was {1} W), {2} is ahead", taper_off: "Not active", g_taper: "Charge taper near full",
     monitor: "Cell monitor", cm_none: "No cell voltages yet. Turn on \"send all cell voltages\" in Battery-Emulator's MQTT settings; they come once a minute.",
     cm_frozen: "The pack is asleep (balancing) and does not send: the last real values are shown.", cm_soc_note: "Measured at {0} % SoC: the spread tells most above 90 %.",
     cm_avg: "Average", cm_high: "Highest", cm_low: "Lowest", cm_sd: "Spread (SD)", cm_measured: "Measured", cm_missing: "{0} cells without a reading", cm_cell: "Cell", cm_module: "module",
@@ -103,6 +107,13 @@ const SETTING_GROUPS = [
   ["g_energy", [
     ["inverter_max_soc", "%", { da: "Inverterens maksimum SoC (fuld)", en: "Inverter maximum SoC (full)" }],
     ["inverter_min_soc", "%", { da: "Inverterens minimum SoC (0 kWh)", en: "Inverter minimum SoC (0 kWh)" }],
+  ]],
+  ["g_taper", [
+    ["taper_cell_v", "V", { da: "Højeste celle i pakken foran mindst", en: "Highest cell of the leading pack at least" }],
+    ["taper_lead_pct", "%", { da: "Foran den laveste pakke med mindst", en: "Ahead of the lowest pack by at least" }],
+    ["taper_step", "", { da: "Ned til denne andel af ladeeffekten pr. minut", en: "Down to this share of the charge power a minute" }],
+    ["taper_min_w_pack", "W", { da: "Aldrig under pr. pakke", en: "Never below per pack" }],
+    ["charge_rate_entity", "", { da: "Inverterens ladeeffekt (entity)", en: "Inverter charge rate (entity)" }],
   ]],
   ["g_sources", [
     ["predbat_rates_entity", "", { da: "Predbat priser", en: "Predbat rates" }],
@@ -568,6 +579,10 @@ function pageBalancing(view) {
         <h2>${t("auto")}</h2>
         <label class="switch"><input type="checkbox" id="auto" ${s.auto_balancing ? "checked" : ""}> <span>${s.auto_balancing ? "ON" : "OFF"}</span></label>
         <p class="sub">${t("auto_hint")}</p>
+        <h2 style="margin-top:14px">${t("taper")}</h2>
+        <label class="switch"><input type="checkbox" id="taper" ${s.taper_enabled ? "checked" : ""}> <span>${s.taper_enabled ? "ON" : "OFF"}</span></label>
+        <p class="sub">${S.taper && S.taper.limit != null ? esc(t("taper_on", num(S.taper.limit, 0), num(S.taper.restore, 0), packName(S.taper.leader))) : t("taper_off")}</p>
+        <p class="sub">${t("taper_hint")}</p>
         <div class="actions">
           <button class="btn" data-act="rejoin_assist">${t("rejoin")}</button>
           <button class="btn danger" data-act="abort_all">${t("abort")}</button>
@@ -632,6 +647,10 @@ function pageBalancing(view) {
   bindActions(view);
   $("#auto").onchange = async (e) => {
     const ok = await post("api/settings", { auto_balancing: e.target.checked });
+    if (!ok) e.target.checked = !e.target.checked;
+  };
+  $("#taper").onchange = async (e) => {
+    const ok = await post("api/settings", { taper_enabled: e.target.checked });
     if (!ok) e.target.checked = !e.target.checked;
   };
   if (fc && fc.rates && fc.rates.length) {
