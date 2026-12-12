@@ -29,8 +29,6 @@ class Settings:
     predbat_rates_entity: str = "predbat.rates"
     predbat_soc_entity: str = "predbat.soc_kw_best"
     compare_entity: str = ""  # optional, shown next to the stored energy (e.g. the inverter's SoC)
-    inverter_max_soc_entity: str = ""  # optional: the inverter's maximum SoC now
-    inverter_min_soc_entity: str = ""  # optional: the inverter's minimum SoC now (it may raise it in the cold)
     inverter_power_entity: str = ""  # optional: the battery power the inverter measures, shown next to the packs' sum
     inverter_power_factor: float = -1.0  # times this gives Battery-Emulator's sign (charging positive); -1 for Kostal
 

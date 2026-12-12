@@ -50,7 +50,7 @@ class PackModel:
         self.energy_wh: float | None = s.get("energy_wh")
         self.anchor: str | None = s.get("anchor")  # "soc" (first guess), "full", "empty" (the inverter's minimum)
         self.anchor_at: float | None = s.get("anchor_at")
-        # Energy counted since the last anchor: {"from": "full"/"empty", "net_wh", "t", "broken", "ok"}
+        # Energy counted since the last anchor: {"from": "full"/"empty", "net_wh", "t", "broken", "learned"}
         self.swing: dict[str, Any] | None = s.get("swing")
         self.delta_run: list[list[float]] = []  # not kept over a restart: old samples must not mix with new
         self.delta_daily: list[dict[str, Any]] = list(s.get("delta_daily", []))
@@ -223,50 +223,43 @@ class PackModel:
         # Full and the minimum are set by the engine when the inverter stops there. The cells only as a safety net:
         # below what the inverter should ever take, the pack is at its minimum whatever is counted.
         if (pack.cell_min_v or 9.0) <= pack.profile.empty_cell_v and self.anchor != "empty":
-            return self.set_empty(pack, now, settings, settings.inverter_min_soc)
+            return self.set_empty(pack, now, settings)
         return []
 
-    def set_full(self, pack: Pack, now: float, settings: Settings, max_soc: float = 100.0) -> list[str]:
-        """The inverter stopped at its maximum SoC: the usable capacity, or its share when the maximum is set lower.
-        All packs follow the same voltage, so every pack that is in counts as full."""
+    def set_full(self, pack: Pack, now: float, settings: Settings) -> list[str]:
+        """The inverter stopped at its maximum SoC: the usable capacity. All packs follow the same voltage, so every
+        pack that is in counts as full."""
         events: list[str] = []
-        base = settings.inverter_min_soc
-        at_top = max_soc >= 99.5
         remaining, soc = pack.remaining_wh, pack.soc
-        if at_top and remaining and soc:
+        if remaining and soc:
             self._add_reading(remaining / (soc / 100.0), now, "full", self.nominal_wh(pack))
         sw = self.swing
-        if sw and sw.get("from") == "empty" and sw.get("ok") and not sw.get("broken") and at_top:
-            sw["ok"] = False
+        if sw and sw.get("from") == "empty" and not sw.get("learned", sw.get("ok") is False) and not sw.get("broken"):
+            sw["learned"] = True
             if self._learn(sw["net_wh"], now, self.nominal_wh(pack)):
                 events.append(f"capacity counted from the inverter's minimum to full: {sw['net_wh'] / 1000:.2f} kWh")
-        cap = self.usable_wh(pack, now, base)
         if self.anchor != "full":
-            events.append("inverter's maximum: energy set to the capacity" if at_top else f"inverter's maximum at {max_soc:.0f} %: energy set from it")
-        self.energy_wh = cap * max(0.0, min(max_soc, 100.0) - base) / (100.0 - base)
+            events.append("inverter's maximum: energy set to the capacity")
+        self.energy_wh = self.usable_wh(pack, now, settings.inverter_min_soc)
         self.anchor, self.anchor_at = "full", now
         if not (sw and sw.get("from") == "full" and not sw.get("broken")):
-            self.swing = {"from": "full", "net_wh": 0.0, "t": now, "broken": False, "ok": at_top}
+            self.swing = {"from": "full", "net_wh": 0.0, "t": now, "broken": False, "learned": False}
         return events
 
-    def set_empty(self, pack: Pack, now: float, settings: Settings, min_soc: float) -> list[str]:
-        """The inverter stopped at its minimum SoC: 0 kWh, or, when it raised its minimum (cold), the share of the
-        capacity between the usual minimum and today's. Never the pack's own SoC."""
+    def set_empty(self, pack: Pack, now: float, settings: Settings) -> list[str]:
+        """The inverter stopped at its own minimum SoC: nothing above it. Never the pack's own SoC."""
         events: list[str] = []
-        base = settings.inverter_min_soc
         sw = self.swing
-        same_minimum = abs(min_soc - base) < 0.5
-        if sw and sw.get("from") == "full" and sw.get("ok") and not sw.get("broken") and same_minimum:
-            sw["ok"] = False
+        if sw and sw.get("from") == "full" and not sw.get("learned", sw.get("ok") is False) and not sw.get("broken"):
+            sw["learned"] = True
             if self._learn(-sw["net_wh"], now, self.nominal_wh(pack)):
                 events.append(f"capacity counted from full to the inverter's minimum: {-sw['net_wh'] / 1000:.2f} kWh")
-        cap = self.usable_wh(pack, now, settings.inverter_min_soc)
         if self.anchor != "empty":
-            events.append("inverter's minimum: energy set to 0" if same_minimum else f"inverter's minimum at {min_soc:.0f} %: energy set from it")
-        self.energy_wh = max(0.0, cap * (min_soc - base) / (100.0 - base))
+            events.append("inverter's minimum: energy set to the minimum")
+        self.energy_wh = 0.0
         self.anchor, self.anchor_at = "empty", now
         if not (sw and sw.get("from") == "empty" and not sw.get("broken")):
-            self.swing = {"from": "empty", "net_wh": 0.0, "t": now, "broken": False, "ok": same_minimum}
+            self.swing = {"from": "empty", "net_wh": 0.0, "t": now, "broken": False, "learned": False}
         return events
 
     def _measure_delta(self, pack: Pack, now: float, settings: Settings, soc: float, current: float) -> list[str]:

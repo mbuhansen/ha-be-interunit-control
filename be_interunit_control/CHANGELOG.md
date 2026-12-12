@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+- A minimum SoC raised to hold the battery (or in the cold) no longer counts as the inverter's stop at its minimum.
+  It had set the stored energy from the SoC the hold was set to. Only the fixed 5 % and 100 % are fixed points now;
+  the settings for the inverter's minimum and maximum SoC entities are gone.
+
 ## 0.4.0
 
 - Full is the inverter's stop at its maximum SoC (the controller's SoC at 100 % and under 150 W for 2 minutes), like

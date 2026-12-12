@@ -92,8 +92,7 @@ def test_full_is_set_by_the_inverters_stop_not_the_cells():
     assert m.anchor == "soc"  # 4.1 V is reached at 90 % too: the cells are no sign of full
     m.set_full(p, T0, s)
     assert m.anchor == "full" and m.energy_wh == m.usable_wh(p)
-    m.set_full(p, T0, s, 90.0)  # a maximum set lower: its share
-    assert abs(m.energy_wh - m.usable_wh(p) * 85 / 95) < 0.01
+
 
 
 def discharge(m, p, s, t, steps, power=-9000.0, soc=60):
@@ -113,7 +112,7 @@ def test_capacity_counted_from_full_to_the_inverters_minimum_with_a_charge_betwe
     t = discharge(m, p, s, T0, 60)  # ~9 kWh out
     t = discharge(m, p, s, t, 20, power=3000.0)  # 1 kWh in
     t = discharge(m, p, s, t, 50)  # 7.5 kWh out
-    m.set_empty(p, t, s, 5.0)
+    m.set_empty(p, t, s)
     assert m.energy_wh == 0 and m.anchor == "empty"
     cap, src = m.capacity(p, t)
     assert src == "counted"
@@ -126,7 +125,7 @@ def test_capacity_counted_from_the_minimum_to_full():
     m = PackModel()
     p = make(info(soc=10, soh=80))
     m.step(p, T0, s)
-    m.set_empty(p, T0, s, 5.0)
+    m.set_empty(p, T0, s)
     t = discharge(m, p, s, T0, 100, power=10000.0)  # 16.7 kWh in
     t += 60
     p.update_info(info(soc=99, cell_max=4.12, cell_min=4.10, current=0.5, power=200), t)
@@ -135,7 +134,7 @@ def test_capacity_counted_from_the_minimum_to_full():
     assert m.capacity(p, t)[1] == "counted" and 16500 < m.usable_wh(p, t) < 16900
 
 
-def test_a_long_gap_or_a_raised_minimum_measures_nothing():
+def test_a_long_gap_measures_nothing():
     s = Settings()
     m = PackModel()
     p = make(info(soc=98, cell_max=4.12, cell_min=4.10, current=0.5, soh=80))
@@ -143,16 +142,8 @@ def test_a_long_gap_or_a_raised_minimum_measures_nothing():
     m.set_full(p, T0, s)
     t = discharge(m, p, s, T0, 30)
     t = discharge(m, p, s, t + 1200, 30)  # 20 minutes without data first
-    m.set_empty(p, t, s, 5.0)
+    m.set_empty(p, t, s)
     assert m.capacity(p, t)[1] != "counted"
-    m2 = PackModel()
-    p.update_info(info(soc=98, cell_max=4.12, cell_min=4.10, current=0.5, soh=80), T0)
-    m2.step(p, T0, s)
-    m2.set_full(p, T0, s)
-    t = discharge(m2, p, s, T0, 100)
-    m2.set_empty(p, t, s, 15.0)  # the inverter raised its minimum in the cold
-    assert m2.capacity(p, t)[1] != "counted"
-    assert abs(m2.energy_wh - m2.usable_wh(p, t) * 10 / 95) < 0.01
 
 
 def test_delta_measured_only_near_full_at_rest():

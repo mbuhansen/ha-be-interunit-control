@@ -95,7 +95,7 @@ class Engine:
         self.forecast_error: str | None = None
         self.compare: dict[str, Any] | None = None
         self.compare_at = 0.0
-        self.inverter: dict[str, Any] = {}  # min_soc and power read from Home Assistant
+        self.inverter: dict[str, Any] = {}  # the battery power read from Home Assistant
         self.inverter_at = 0.0
         # The inverter's stops at its maximum ("full") and minimum ("empty"): since when, and whether this one is taken
         self.stop_since: dict[str, float] = {}
@@ -440,11 +440,7 @@ class Engine:
             return
         self.inverter_at = now
         out: dict[str, Any] = {}
-        for key, entity in (
-            ("min_soc", self.settings.inverter_min_soc_entity),
-            ("max_soc", self.settings.inverter_max_soc_entity),
-            ("power_w", self.settings.inverter_power_entity),
-        ):
+        for key, entity in (("power_w", self.settings.inverter_power_entity),):
             if not entity:
                 continue
             state = await self.ha_get(entity)
@@ -457,14 +453,13 @@ class Engine:
         self.inverter = out
 
     def min_soc(self) -> float:
-        """The inverter's minimum SoC now: its entity when it can be read, else the setting."""
-        value = self.inverter.get("min_soc")
-        return value if isinstance(value, (int, float)) and 0 <= value <= 90 else self.settings.inverter_min_soc
+        """The inverter's own minimum. Fixed: a minimum raised to hold the battery (or in the cold) must never count
+        as a stop at the minimum, or the SoC it stopped at would become the stored energy."""
+        return self.settings.inverter_min_soc
 
     def max_soc(self) -> float:
-        """The inverter's maximum SoC now: its entity when it can be read, else the setting."""
-        value = self.inverter.get("max_soc")
-        return value if isinstance(value, (int, float)) and 10 <= value <= 100 else self.settings.inverter_max_soc
+        """The inverter's own maximum. Fixed, as the minimum."""
+        return self.settings.inverter_max_soc
 
     def _check_stops(self, now: float) -> None:
         """The inverter stopped at its maximum or minimum SoC: every pack that is in is set to full or to its minimum.
@@ -498,7 +493,7 @@ class Engine:
                     continue
                 model = self.models.setdefault(pack.topic, PackModel())
                 setter = model.set_full if kind == "full" else model.set_empty
-                for message in setter(pack, now, self.settings, limit):
+                for message in setter(pack, now, self.settings):
                     self.log(message, pack.name, "info", now)
             word = "maximum" if kind == "full" else "minimum"
             self.log(f"the inverter stopped at its {word} SoC ({limit:.0f} %)", None, "info", now)

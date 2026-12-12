@@ -100,8 +100,6 @@ const SETTING_GROUPS = [
     ["predbat_rates_entity", "", { da: "Predbat priser", en: "Predbat rates" }],
     ["predbat_soc_entity", "", { da: "Predbat SoC-prognose", en: "Predbat SoC forecast" }],
     ["compare_entity", "", { da: "Sammenlign med (valgfri)", en: "Compare with (optional)" }],
-    ["inverter_max_soc_entity", "", { da: "Inverterens maksimum SoC (valgfri)", en: "Inverter maximum SoC (optional)" }],
-    ["inverter_min_soc_entity", "", { da: "Inverterens minimum SoC (valgfri)", en: "Inverter minimum SoC (optional)" }],
     ["inverter_power_entity", "", { da: "Inverterens batterieffekt (valgfri)", en: "Inverter battery power (optional)" }],
     ["inverter_power_factor", "", { da: "Faktor til BE-fortegn, −1 for Kostal", en: "Factor to BE's sign, −1 for Kostal" }],
   ]],

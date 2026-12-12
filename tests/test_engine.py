@@ -348,19 +348,23 @@ def test_stored_energy_is_checked_against_the_bms(tmp_path):
     assert all(p["bms_energy_kwh"] is not None and p["bms_diff_kwh"] is not None for p in snap["packs"])
 
 
-def test_inverter_minimum_read_from_home_assistant(tmp_path):
+def test_a_raised_minimum_to_hold_the_battery_is_no_stop(tmp_path):
     e, _ = setup(tmp_path)
-    e.settings.inverter_min_soc_entity = "number.min_soc"
+    run(e, T0)
+    before = {p: e.models[p].energy_wh for p in PACKS}
+    for t in (T0 + 10, T0 + 200):  # held at 42 %: idle at the SoC the hold was set to
+        feed(e, t, ctrl_soc=42.0, ctrl_power=0)
+        run(e, t)
+    assert all(e.models[p].anchor == "soc" and abs(e.models[p].energy_wh - before[p]) < 1 for p in PACKS)
+
+
+def test_inverter_power_read_from_home_assistant(tmp_path):
+    e, _ = setup(tmp_path)
     e.settings.inverter_power_entity = "sensor.battery_power"
-    states = {"number.min_soc": {"state": "8.0"}, "sensor.battery_power": {"state": "5124"}}
 
     async def ha_get(entity):
-        return states.get(entity)
+        return {"sensor.battery_power": {"state": "5124"}}.get(entity)
 
     e.ha_get = ha_get
     run(e, T0)
-    assert e.min_soc() == 8.0
     assert e.system(T0)["inverter_power_w"] == -5124.0  # Kostal: positive is discharging
-    states["number.min_soc"] = {"state": "unavailable"}
-    run(e, T0 + 61)
-    assert e.min_soc() == 5.0
