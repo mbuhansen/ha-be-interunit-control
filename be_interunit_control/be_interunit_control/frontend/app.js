@@ -17,7 +17,7 @@ const T = {
     soc: "SoC", capacity: "Brugbar kapacitet", energy: "Lagret", delta_full: "Delta ved fuld", delta_now: "Delta nu",
     voltage: "Spænding", power: "Effekt", gap: "Spændingsforskel", last_bal: "Sidst balanceret", need: "Behov",
     source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "BMS ved fuld", src_counted: "talt mellem fuld og inverterens minimum", anchor_soc: "foreløbig, fra SoC", anchor_full: "inverterens maksimum", bms_cmp: "BMS {0} kWh · afvigelse {1} kWh", ctrl_cmp: "controllerens SoC {0} kWh", anchor_empty: "inverterens minimum", inv_power: "Inverter {0} kW · pakker {1} kW", inv_min: "{0} kWh over minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh over minimum",
-    st_online: "Online", st_balancing: "Balancerer", st_offline: "Offline", st_fault: "Fejl", st_paused: "Pauset",
+    st_online: "Online", st_balancing: "Balancerer", st_offline: "Offline", st_fault: "Fejl", st_paused: "Pauset", fl_auto: "Auto", fl_excluded: "Ikke auto-balancering", fl_next: "Balancér ved næste opladning",
     st_waiting_to_reconnect: "Venter på ind-kobling",
     need_ok: "OK", need_watch: "Hold øje", need_needed: "Nødvendig",
     start_bal: "Start balancering", stop_bal: "Stop balancering", rejoin: "Hjælp ind-kobling", abort: "Afbryd alt",
@@ -57,7 +57,7 @@ const T = {
     soc: "SoC", capacity: "Usable capacity", energy: "Stored", delta_full: "Delta at full", delta_now: "Delta now",
     voltage: "Voltage", power: "Power", gap: "Voltage gap", last_bal: "Last balanced", need: "Need",
     source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "BMS at full", src_counted: "counted between full and the inverter's minimum", anchor_soc: "preliminary, from the SoC", anchor_full: "inverter's maximum", bms_cmp: "BMS {0} kWh · difference {1} kWh", ctrl_cmp: "controller's SoC {0} kWh", anchor_empty: "inverter's minimum", inv_power: "Inverter {0} kW · packs {1} kW", inv_min: "{0} kWh above the minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh above the minimum",
-    st_online: "Online", st_balancing: "Balancing", st_offline: "Offline", st_fault: "Fault", st_paused: "Paused",
+    st_online: "Online", st_balancing: "Balancing", st_offline: "Offline", st_fault: "Fault", st_paused: "Paused", fl_auto: "Auto", fl_excluded: "No auto balancing", fl_next: "Balance at next charge",
     st_waiting_to_reconnect: "Waiting to reconnect",
     need_ok: "OK", need_watch: "Watch", need_needed: "Needed",
     start_bal: "Start balancing", stop_bal: "Stop balancing", rejoin: "Rejoin assist", abort: "Abort all",
@@ -249,12 +249,22 @@ function controllerCard(c) {
     <div class="sub">${num(c.voltage, 1)} V · ${num(c.current, 1)} A · ${esc(c.bms_status || "–")} · ${esc(c.pause_status || "–")}</div></div>`;
 }
 
+// Shown under the status only when a pack differs from normal service.
+function packFlags(p) {
+  const auto = S.settings && S.settings.auto_balancing;
+  let out = "";
+  if (p.auto_allowed === false) out += badge("", t("fl_excluded"));
+  else if (auto) out += badge("good", t("fl_auto"));
+  if (p.balance_next) out += badge("info", t("fl_next"));
+  return out;
+}
+
 function packCard(p) {
   const src = { full: t("src_full"), counted: t("src_counted"), learned: t("learned"), bms: t("bms"), soh: t("soh"), nominal: t("nominal") }[p.capacity_source] || p.capacity_source;
   const when = p.capacity_measured_at ? ` ${fmtTime(p.capacity_measured_at)}` : "";
   const socW = Math.max(0, Math.min(100, p.soc || 0));
   return `<div class="card">
-    <div class="packhead"><div><h3>${esc(p.name)}</h3><span class="sub">${esc(p.profile_name || "")}</span></div>${badge(STATUS_TONE[p.status] || "", t("st_" + p.status))}</div>
+    <div class="packhead"><div><h3>${esc(p.name)}</h3><span class="sub">${esc(p.profile_name || "")}</span></div><div class="badges">${badge(STATUS_TONE[p.status] || "", t("st_" + p.status))}${packFlags(p)}</div></div>
     <div class="hero">${num(p.soc, 1)}<small>%</small></div>
     <div class="bar" role="img" aria-label="SoC ${num(p.soc, 0)} %"><span style="width:${socW}%"></span></div>
     ${p.sleeping ? `<p class="sub">${t("frozen")}</p>` : ""}

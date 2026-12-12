@@ -75,6 +75,7 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; display: grid; gap: 16p
 .kv dt { color: var(--text-secondary); }
 .kv dd { margin: 0; text-align: right; }
 .packhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.badges { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .bar { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; margin-top: 8px; }
 .bar > span { display: block; height: 100%; background: var(--series-1); border-radius: 4px; }
 
@@ -84,6 +85,7 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; display: grid; gap: 16p
 .badge.warning::before { background: var(--warning); }
 .badge.serious::before { background: var(--serious); }
 .badge.critical::before { background: var(--critical); }
+.badge.info::before { background: var(--series-1); }
 
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 button.btn {

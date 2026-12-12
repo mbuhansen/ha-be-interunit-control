@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.1
+
+- Overview: under a pack's status, "Auto" when auto balancing is on and the pack is in it, "No auto balancing" when
+  the pack is left out, and "Balance at next charge" when it is marked. A pack in normal service shows only its status.
+
 ## 0.7.0
 
 - Per pack on the Balancing page and as switches in Home Assistant: "May balance automatically" (off: auto never
