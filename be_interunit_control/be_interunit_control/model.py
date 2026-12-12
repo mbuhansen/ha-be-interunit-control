@@ -48,7 +48,7 @@ class PackModel:
         # Capacity measurements: {"t", "wh", "src": "full" (the BMS at full) or "counted" (Wh counted over a swing)}
         self.cap_readings: list[dict[str, Any]] = list(s.get("cap_readings", []))
         self.energy_wh: float | None = s.get("energy_wh")
-        self.anchor: str | None = s.get("anchor")  # "soc" (first guess), "full", "empty" (the inverter's minimum)
+        self.anchor: str | None = s.get("anchor")  # "soc" (first guess), "bms" (calibrated by hand), "full", "empty" (the inverter's minimum)
         self.anchor_at: float | None = s.get("anchor_at")
         # Energy counted since the last anchor: {"from": "full"/"empty", "net_wh", "t", "broken", "learned"}
         self.swing: dict[str, Any] | None = s.get("swing")
@@ -245,6 +245,15 @@ class PackModel:
         if not (sw and sw.get("from") == "full" and not sw.get("broken")):
             self.swing = {"from": "full", "net_wh": 0.0, "t": now, "broken": False, "learned": False}
         return events
+
+    def calibrate(self, pack: Pack, soc: float, now: float, settings: Settings) -> tuple[float | None, float]:
+        """Set the counted energy to the BMS's own figure (its SoC on the inverter's scale). Counting goes on from
+        there. A running swing keeps its own count, so what is learned from full to the minimum is not touched."""
+        base = settings.inverter_min_soc
+        old = self.energy_wh
+        self.energy_wh = self.usable_wh(pack, now, base) * max(0.0, min(100.0, soc) - base) / (100.0 - base)
+        self.anchor, self.anchor_at = "bms", now
+        return old, self.energy_wh
 
     def set_empty(self, pack: Pack, now: float, settings: Settings) -> list[str]:
         """The inverter stopped at its own minimum SoC: nothing above it. Never the pack's own SoC."""

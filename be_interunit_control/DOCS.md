@@ -85,6 +85,11 @@ of the stored energy: when the inverter stops there, every pack that is in is se
 fixed on purpose. A minimum raised to hold the battery (or by the inverter in the cold) is never taken as a stop, or
 the SoC it was raised to would become the stored energy; the counting just goes on.
 
+**Calibrate stored energy to the BMS** (under **Settings → Energy counting**) sets the count of every pack that is
+online to the BMS's own figure, for when the packs' SoCs agree and the count has drifted. Counting goes on from there;
+the learned capacity is not touched, as it only uses what was counted between the two fixed points. Best when the
+battery has rested a while.
+
 Under **Settings → Home Assistant sources** the inverter's battery power entity (Kostal: `sensor.<scb>_battery_power`)
 can be set. It is only shown next to the packs' sum, as a check. Kostal counts discharging as positive, hence the
 factor −1.

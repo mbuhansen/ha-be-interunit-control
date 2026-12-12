@@ -16,7 +16,7 @@ const T = {
     none: "ingen", of_total: "af {0} kWh i alt", reserve: "reserve {0} kWh", compare: "Sammenlign: {0}",
     soc: "SoC", capacity: "Brugbar kapacitet", energy: "Lagret", delta_full: "Delta ved fuld", delta_now: "Delta nu",
     voltage: "Spænding", power: "Effekt", gap: "Spændingsforskel", last_bal: "Sidst balanceret", need: "Behov",
-    source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "BMS ved fuld", src_counted: "talt mellem fuld og inverterens minimum", anchor_soc: "foreløbig, fra SoC", anchor_full: "inverterens maksimum", bms_cmp: "BMS {0} kWh · afvigelse {1} kWh", ctrl_cmp: "controllerens SoC {0} kWh", anchor_empty: "inverterens minimum", inv_power: "Inverter {0} kW · pakker {1} kW", inv_min: "{0} kWh over minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh over minimum",
+    source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "BMS ved fuld", src_counted: "talt mellem fuld og inverterens minimum", anchor_soc: "foreløbig, fra SoC", anchor_bms: "kalibreret til BMS", calib: "Kalibrér lagret energi til BMS", calib_hint: "Sætter den talte energi til BMS'ens værdi for alle pakker, der er online. Den lærte kapacitet røres ikke. Bedst når batteriet har hvilet lidt.", calib_confirm: "Sæt lagret energi til BMS'ens værdi for alle pakker, der er online?", calib_done: "Kalibreret til BMS", anchor_full: "inverterens maksimum", bms_cmp: "BMS {0} kWh · afvigelse {1} kWh", ctrl_cmp: "controllerens SoC {0} kWh", anchor_empty: "inverterens minimum", inv_power: "Inverter {0} kW · pakker {1} kW", inv_min: "{0} kWh over minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh over minimum",
     st_online: "Online", st_balancing: "Balancerer", st_offline: "Offline", st_fault: "Fejl", st_paused: "Pauset", fl_auto: "Auto", fl_excluded: "Ikke auto-balancering", fl_next: "Balancér ved næste opladning",
     st_waiting_to_reconnect: "Venter på ind-kobling",
     need_ok: "OK", need_watch: "Hold øje", need_needed: "Nødvendig",
@@ -56,7 +56,7 @@ const T = {
     none: "none", of_total: "of {0} kWh in total", reserve: "reserve {0} kWh", compare: "Compare: {0}",
     soc: "SoC", capacity: "Usable capacity", energy: "Stored", delta_full: "Delta at full", delta_now: "Delta now",
     voltage: "Voltage", power: "Power", gap: "Voltage gap", last_bal: "Last balanced", need: "Need",
-    source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "BMS at full", src_counted: "counted between full and the inverter's minimum", anchor_soc: "preliminary, from the SoC", anchor_full: "inverter's maximum", bms_cmp: "BMS {0} kWh · difference {1} kWh", ctrl_cmp: "controller's SoC {0} kWh", anchor_empty: "inverter's minimum", inv_power: "Inverter {0} kW · packs {1} kW", inv_min: "{0} kWh above the minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh above the minimum",
+    source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "BMS at full", src_counted: "counted between full and the inverter's minimum", anchor_soc: "preliminary, from the SoC", anchor_bms: "calibrated to the BMS", calib: "Calibrate stored energy to the BMS", calib_hint: "Sets the counted energy to the BMS's figure for every pack that is online. The learned capacity is not touched. Best when the battery has rested a while.", calib_confirm: "Set stored energy to the BMS's figure for every pack that is online?", calib_done: "Calibrated to the BMS", anchor_full: "inverter's maximum", bms_cmp: "BMS {0} kWh · difference {1} kWh", ctrl_cmp: "controller's SoC {0} kWh", anchor_empty: "inverter's minimum", inv_power: "Inverter {0} kW · packs {1} kW", inv_min: "{0} kWh above the minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh above the minimum",
     st_online: "Online", st_balancing: "Balancing", st_offline: "Offline", st_fault: "Fault", st_paused: "Paused", fl_auto: "Auto", fl_excluded: "No auto balancing", fl_next: "Balance at next charge",
     st_waiting_to_reconnect: "Waiting to reconnect",
     need_ok: "OK", need_watch: "Watch", need_needed: "Needed",
@@ -742,7 +742,7 @@ function pageSettings(view) {
           <input name="${key}" type="${isText ? "text" : "number"}" ${isText ? "" : 'step="any"'} value="${esc(v)}"></label>`;
       }).join("")}
       <div class="formend"><button class="btn primary" type="submit">${t("save")}</button></div>
-    </form></div>`).join("");
+    </form>${g === "g_energy" ? `<p class="sub">${esc(t("calib_hint"))}</p><div class="formend"><button class="btn" id="calib">${esc(t("calib"))}</button></div>` : ""}</div>`).join("");
   const emus = [...S.packs, ...S.emulators];
   const controllers = emus.filter((e) => e.role === "controller");
   view.innerHTML = `${groups}
@@ -765,6 +765,11 @@ function pageSettings(view) {
       if (res) toast(t("saved"));
     };
   });
+  $("#calib", view).onclick = async () => {
+    if (!confirm(t("calib_confirm"))) return;
+    const res = await post("api/action", { action: "calibrate_bms" });
+    if (res) toast(t("calib_done"));
+  };
   view.querySelectorAll("[data-save-emu]").forEach((b) => {
     b.onclick = async () => {
       const tr = b.closest("tr");

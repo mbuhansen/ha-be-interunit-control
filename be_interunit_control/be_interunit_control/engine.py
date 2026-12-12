@@ -1042,7 +1042,27 @@ class Engine:
             self.log("abort all pressed", None, "warning", now)
             self.dirty = True
             return None
+        if action == "calibrate_bms":
+            return self.calibrate_to_bms(now)
         return f"unknown action {action}"
+
+    def calibrate_to_bms(self, now: float) -> str | None:
+        """Pressed in the settings: every pack that is online gets the BMS's own energy figure. Packs that sleep,
+        balance or are out keep their count, as their values are frozen or missing."""
+        done = 0
+        for pack in self.pack_list():
+            soc = pack.get("SOC") if pack.get("SOC") is not None else pack.soc
+            if self.status(pack, now) != "online" or soc is None:
+                continue
+            model = self.models.setdefault(pack.topic, PackModel())
+            old, new = model.calibrate(pack, float(soc), now, self.settings)
+            before = "-" if old is None else f"{old / 1000:.2f}"
+            self.log(f"calibrated to the BMS: {before} -> {new / 1000:.2f} kWh above the minimum (SoC {soc:.1f} %)", pack.name, "info", now)
+            done += 1
+        if not done:
+            return "no pack is online"
+        self.dirty = self.urgent = True
+        return None
 
     def set_pack(
         self,

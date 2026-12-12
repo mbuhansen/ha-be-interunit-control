@@ -33,7 +33,8 @@ Status: first version, not yet run live.
   minimum raised to hold the battery, or in the cold, is never a fixed point: the counting just goes on.
 - **Stored energy**: each pack's own DC power is integrated 1:1 (the charge and discharge losses are Predbat's, so
   they are not counted twice). Between the fixed points nothing else moves it, so a jump in the BMS's SoC never
-  reaches Predbat. The pack's SoC is used once, as a first guess before the first fixed point.
+  reaches Predbat. The pack's SoC is used once, as a first guess before the first fixed point, and a button in the
+  settings sets the count to the BMS's figure by hand.
 - **Cell monitor**: with "send all cell voltages" on in Battery-Emulator, every cell of every pack as bars, to see
   which cells and modules are out of line.
 - **Per pack on the Balancing page** (and as switches in Home Assistant): *May balance automatically* (on by

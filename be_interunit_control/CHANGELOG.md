@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.0
+
+- Settings → Energy counting: "Calibrate stored energy to the BMS" sets the counted energy of every pack that is
+  online to the BMS's own figure. Counting goes on from there; the learned capacity is not touched.
+
 ## 0.7.1
 
 - Overview: under a pack's status, "Auto" when auto balancing is on and the pack is in it, "No auto balancing" when

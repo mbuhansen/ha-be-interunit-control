@@ -508,3 +508,19 @@ def test_a_pack_left_out_of_auto_balancing_is_never_planned(tmp_path):
     e2 = Engine(Store(tmp_path))
     assert e2.packs[PACKS[0]].auto_allowed is False and e2.packs[PACKS[2]].auto_allowed
     assert e.set_pack(PACKS[0], None, None, None, None, "yes") is not None  # must be true or false
+
+
+def test_calibrate_to_the_bms_sets_the_count_to_the_bms_figure_and_keeps_the_swing(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    for p in PACKS:
+        m = e.models[p]
+        m.energy_wh = 1000.0
+        m.swing = {"from": "full", "net_wh": -5000.0, "t": T0, "broken": False, "learned": False}
+    assert e.action("calibrate_bms", now=T0 + 1) is None
+    for p in PACKS:
+        pack = e.packs[p]
+        assert e.models[p].anchor == "bms"
+        assert abs(e.energy_kwh(pack) - e.bms_energy_kwh(pack)) < 0.001
+        assert e.models[p].swing["net_wh"] == -5000.0  # what is learned from is not touched
+    assert any("calibrated to the BMS" in x["message"] for x in e.events)
