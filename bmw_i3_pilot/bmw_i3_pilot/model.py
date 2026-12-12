@@ -23,6 +23,12 @@ REST_S = 600.0
 DAILY_KEPT = 60
 LOG_KEPT = 30
 MIN_BALANCING_S = 6 * 3600  # a sleep this long counts as a balancing
+EDGE_S = 600.0  # the delta at the start and the end of a balancing: median over these 10 minutes
+EDGE_MIN_SAMPLES = 3
+WAKE_WINDOW_S = 1200.0  # the end value must be measured within this after waking up
+BALANCED_MV = 5.0  # a delta at or below this: balanced (the pack was likely done before the time ran out)
+RATE_SESSIONS = 3  # recommended hours from the median rate of this many sessions
+REC_MIN_H, REC_MAX_H = 12.0, 24.0
 
 
 def _today(now: float) -> str:
@@ -46,6 +52,10 @@ class PackModel:
         self.last_balanced: float | None = s.get("last_balanced")
         self.balancing_log: list[dict[str, Any]] = list(s.get("balancing_log", []))
         self.sleep_since: float | None = s.get("sleep_since")
+        self.sleep_delta_start: float | None = s.get("sleep_delta_start")  # live delta just before it fell asleep
+        self.recent_delta: list[list[float]] = []  # the last 10 minutes near full and at rest
+        self.wake_at: float | None = None
+        self.wake_run: list[float] = []
         self.rest_since: float | None = None
         self.last_t: float | None = None
         self.last_p: float | None = None
@@ -67,6 +77,7 @@ class PackModel:
             "last_balanced": self.last_balanced,
             "balancing_log": self.balancing_log,
             "sleep_since": self.sleep_since,
+            "sleep_delta_start": self.sleep_delta_start,
             "charged_wh": self.charged_wh,
             "discharged_wh": self.discharged_wh,
         }
@@ -106,6 +117,7 @@ class PackModel:
             self.last_t = self.last_p = None
             self.rest_since = None
             self.delta_run = []
+            self.recent_delta = []
             return events
 
         cap, _ = self.capacity(pack)
@@ -147,6 +159,7 @@ class PackModel:
 
         events += self._anchors(pack, now, settings, cap, soc, current)
         events += self._measure_delta(pack, now, settings, soc, current)
+        events += self._measure_edges(pack, now, settings, soc, current)
         return events
 
     def _anchors(self, pack: Pack, now: float, settings: Settings, cap: float, soc: float, current: float) -> list[str]:
@@ -213,18 +226,91 @@ class PackModel:
             return [f"delta near full measured: {value:.0f} mV"]
         return []
 
+    def _measure_edges(self, pack: Pack, now: float, settings: Settings, soc: float, current: float) -> list[str]:
+        """The live delta just before a balancing and just after it: how fast does a balancing bring it down?"""
+        delta = pack.delta_mv
+        near_full = delta is not None and soc > settings.measure_soc and abs(current) < settings.measure_current_a
+        if self.recent_delta and now - self.recent_delta[-1][0] > DELTA_GAP_S:
+            self.recent_delta = []
+        if near_full:
+            self.recent_delta.append([now, float(delta)])
+        self.recent_delta = [r for r in self.recent_delta if now - r[0] <= EDGE_S]
+
+        if self.wake_at is None:
+            return []
+        if now - self.wake_at > WAKE_WINDOW_S:
+            self.wake_at, self.wake_run = None, []  # not full or not at rest after waking: the next delta at full is used
+            return []
+        if near_full:
+            self.wake_run.append(float(delta))
+        if len(self.wake_run) >= EDGE_MIN_SAMPLES and now - self.wake_at >= EDGE_S:
+            value = round(median(self.wake_run), 1)
+            self.wake_at, self.wake_run = None, []
+            if self.balancing_log and self.balancing_log[-1].get("delta_end") is None:
+                entry = self.balancing_log[-1]
+                entry["delta_end"] = value
+                self._rate(entry)
+                rate = entry.get("rate_mv_h")
+                return [f"delta after the balancing: {value:.0f} mV" + (f" ({rate:.2f} mV/h)" if rate is not None else "")]
+        return []
+
+    @staticmethod
+    def _rate(entry: dict[str, Any]) -> None:
+        """mV per hour of balancing, from the best start and end values there are."""
+        start = entry.get("delta_start") if entry.get("delta_start") is not None else entry.get("delta_before")
+        end = entry.get("delta_end") if entry.get("delta_end") is not None else entry.get("delta_after")
+        hours = entry.get("hours") or 0.0
+        if start is None or end is None or hours < 1.0:
+            return
+        entry["rate_mv_h"] = round((start - end) / hours, 2)
+        entry["done_early"] = end <= BALANCED_MV  # it may have been balanced before the time ran out: the rate is a minimum
+
+    def recommended_hours(self, delta_mv: float | None) -> dict[str, Any] | None:
+        """How long the next balancing should run, from the median rate of the last sessions."""
+        used = [
+            e for e in self.balancing_log
+            if e.get("rate_mv_h") is not None and e["rate_mv_h"] > 0 and (e.get("hours") or 0) * 3600 >= MIN_BALANCING_S
+        ][-RATE_SESSIONS:]
+        if not used or delta_mv is None:
+            return None
+        rate = median(e["rate_mv_h"] for e in used)
+        raw_hours = max(0.0, delta_mv - BALANCED_MV) / rate
+        return {
+            "hours": round(min(REC_MAX_H, max(REC_MIN_H, raw_hours)), 1),
+            "raw_hours": round(raw_hours, 1),
+            "rate_mv_h": round(rate, 2),
+            "sessions": len(used),
+            "rate_is_minimum": any(e.get("done_early") for e in used),
+        }
+
     def _track_sleep(self, pack: Pack, now: float) -> list[str]:
         """Notice a balancing (the pack sleeping) whoever started it, and when it ends."""
         if not pack.online(now):
             return []
         if pack.sleeping and self.sleep_since is None:
             self.sleep_since = now
-            return ["pack asleep (balancing)"]
+            fresh = [v for t, v in self.recent_delta if now - t <= EDGE_S]
+            self.sleep_delta_start = round(median(fresh), 1) if len(fresh) >= EDGE_MIN_SAMPLES else None
+            self.recent_delta = []
+            start = f", delta at the start {self.sleep_delta_start:.0f} mV" if self.sleep_delta_start is not None else ""
+            return [f"pack asleep (balancing){start}"]
         if not pack.sleeping and self.sleep_since is not None:
             duration = now - self.sleep_since
             self.sleep_since = None
             before = self.delta_daily[-1]["mv"] if self.delta_daily else None
-            entry = {"start": now - duration, "end": now, "hours": round(duration / 3600, 1), "delta_before": before, "delta_after": None}
+            entry = {
+                "start": now - duration,
+                "end": now,
+                "hours": round(duration / 3600, 1),
+                "delta_before": before,  # the last daily delta at full before it
+                "delta_start": self.sleep_delta_start,  # live, the 10 minutes before it fell asleep
+                "delta_end": None,  # live, the first 10 minutes after waking (full and at rest)
+                "delta_after": None,  # the first daily delta at full after it
+                "rate_mv_h": None,
+                "done_early": None,
+            }
+            self.sleep_delta_start = None
+            self.wake_at, self.wake_run = now, []
             self.balancing_log.append(entry)
             self.balancing_log = self.balancing_log[-LOG_KEPT:]
             if duration >= MIN_BALANCING_S:
@@ -239,6 +325,8 @@ class PackModel:
             last = self.delta_daily[-1]
             if last.get("t", 0) > self.balancing_log[-1]["end"]:
                 self.balancing_log[-1]["delta_after"] = last["mv"]
+                if self.balancing_log[-1].get("rate_mv_h") is None:
+                    self._rate(self.balancing_log[-1])  # no value right after waking: use this one
 
     # --- balancing need ----------------------------------------------------------------------------------------
 

@@ -74,7 +74,12 @@ PACK = [
     Spec("delta_at_full", lambda p: p.get("delta_at_full_mv"), UnitOfElectricPotential.MILLIVOLT, SensorDeviceClass.VOLTAGE,
          SensorStateClass.MEASUREMENT, 0, attrs=lambda p: {"history": p.get("delta_daily") or []}),
     Spec("balancing_need", lambda p: p.get("need"), device_class=SensorDeviceClass.ENUM, options=["ok", "watch", "needed"],
-         attrs=lambda p: {"reason": p.get("need_reason")}),
+         attrs=lambda p: {
+             "reason": p.get("need_reason"),
+             "recommended_hours": (p.get("recommended_hours") or {}).get("hours"),
+             "rate_mv_per_hour": (p.get("recommended_hours") or {}).get("rate_mv_h"),
+             "rate_is_minimum": (p.get("recommended_hours") or {}).get("rate_is_minimum"),
+         }),
     Spec("status", lambda p: p.get("status"), device_class=SensorDeviceClass.ENUM,
          options=["online", "offline", "balancing", "fault", "paused", "waiting_to_reconnect"]),
     Spec("voltage_gap", lambda p: p.get("voltage_gap"), UnitOfElectricPotential.VOLT, SensorDeviceClass.VOLTAGE,

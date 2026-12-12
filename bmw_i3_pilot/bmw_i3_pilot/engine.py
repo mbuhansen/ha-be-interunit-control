@@ -794,6 +794,7 @@ class Engine:
                     "need_reason": reason,
                     "last_balanced": model.last_balanced,
                     "balancing_log": model.balancing_log[-10:],
+                    "recommended_hours": model.recommended_hours(model.last_delta),
                     "voltage_gap": self.voltage_gap(pack, now),
                 }
             )

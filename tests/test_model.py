@@ -142,3 +142,39 @@ def test_balancing_is_logged_when_the_pack_wakes():
     m.step(p, T0 + 13 * 3600, s)
     assert m.last_balanced == T0 + 13 * 3600
     assert m.balancing_log[-1]["hours"] == 13.0
+
+
+def _feed(m, p, s, t, minutes, **kw):
+    for _ in range(minutes):
+        p.update_info(info(**kw), t)
+        m.step(p, t, s)
+        t += 60
+    return t
+
+
+def test_balancing_rate_from_the_live_delta_before_and_after():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=96, cell_min=4.10, cell_max=4.130))
+    t = _feed(m, p, s, T0, 10, soc=96, cell_min=4.10, cell_max=4.130)  # 30 mV just before
+    t = _feed(m, p, s, t, 12 * 60, soc=96, cell_min=4.10, cell_max=4.130, balancing="Active", bms="STANDBY")
+    assert m.balancing_log == []
+    t = _feed(m, p, s, t, 11, soc=96, cell_min=4.11, cell_max=4.116)  # 6 mV after waking
+    e = m.balancing_log[-1]
+    assert e["delta_start"] == 30.0 and e["delta_end"] == 6.0
+    assert e["rate_mv_h"] == 2.0 and e["done_early"] is False
+    rec = m.recommended_hours(40.0)
+    assert rec["rate_mv_h"] == 2.0 and rec["raw_hours"] == 17.5 and rec["hours"] == 17.5
+
+
+def test_rate_falls_back_to_the_daily_values_and_marks_done_early():
+    m = PackModel()
+    m.balancing_log = [{"start": T0, "end": T0 + 12 * 3600, "hours": 12.0, "delta_before": 28.0, "delta_start": None,
+                        "delta_end": None, "delta_after": None, "rate_mv_h": None, "done_early": None}]
+    m.delta_daily = [{"date": "x", "mv": 4.0, "t": T0 + 13 * 3600}]
+    m.note_delta_after()
+    e = m.balancing_log[-1]
+    assert e["rate_mv_h"] == 2.0 and e["done_early"] is True
+    rec = m.recommended_hours(8.0)
+    assert rec["hours"] == 12.0 and rec["rate_is_minimum"] is True
+    assert PackModel().recommended_hours(20.0) is None

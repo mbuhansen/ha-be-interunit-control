@@ -22,6 +22,7 @@ const T = {
     waiting: "Venter", result: "Sidste resultat", price: "Pris (øre/kWh)", soc_fc: "Predbat SoC-prognose (kWh)",
     threshold: "Dyr over", expensive_slots: "Dyre halvtimer", drop: "Fald i vinduet", others: "Andre pakker ved start",
     ends_before: "Slutter før afladning", yes: "ja", no: "nej", history: "Historik",
+    rate: "mV/t", done_early: "Færdig før tid", d_start: "Delta start", d_end: "Delta slut", rec_hours: "Anbefalet tid", rec_hint: "{0} mV/t (median af {1})", rate_min: "mindst – pakken var muligvis færdig før tid",
     start: "Start", end: "Slut", hours: "Timer", before: "Delta før", after: "Delta efter",
     cell_v: "Cellespænding (V)", delta_mv: "Celle-delta (mV)", soc_pct: "SoC (%)", sleep: "Sover (balancerer)",
     cmax: "Højeste celle", cmin: "Laveste celle", delta: "Delta", at_full: "Delta ved fuld (dagsværdi)",
@@ -54,6 +55,7 @@ const T = {
     waiting: "Waiting", result: "Last result", price: "Price (øre/kWh)", soc_fc: "Predbat SoC forecast (kWh)",
     threshold: "Expensive above", expensive_slots: "Expensive half hours", drop: "Drop in the window", others: "Other packs at start",
     ends_before: "Ends before discharge", yes: "yes", no: "no", history: "History",
+    rate: "mV/h", done_early: "Done early", d_start: "Delta start", d_end: "Delta end", rec_hours: "Recommended time", rec_hint: "{0} mV/h (median of {1})", rate_min: "at least – the pack may have been done early", 
     start: "Start", end: "End", hours: "Hours", before: "Delta before", after: "Delta after",
     cell_v: "Cell voltage (V)", delta_mv: "Cell delta (mV)", soc_pct: "SoC (%)", sleep: "Asleep (balancing)",
     cmax: "Highest cell", cmin: "Lowest cell", delta: "Delta", at_full: "Delta at full (daily value)",
@@ -509,10 +511,11 @@ function pageBalancing(view) {
       <div class="chart" id="c-soc"></div>
     </div>
     <div class="card"><h2>${t("need")}</h2>
-      <table><thead><tr><th>${t("pack")}</th><th>${t("status")}</th><th>${t("need")}</th><th class="num">${t("delta_full")}</th><th>${t("last_bal")}</th><th></th></tr></thead><tbody>
+      <table><thead><tr><th>${t("pack")}</th><th>${t("status")}</th><th>${t("need")}</th><th class="num">${t("delta_full")}</th><th class="num">${t("rec_hours")}</th><th>${t("last_bal")}</th><th></th></tr></thead><tbody>
       ${S.packs.map((p) => `<tr><td>${esc(p.name)}</td><td>${badge(STATUS_TONE[p.status] || "", t("st_" + p.status))}</td>
         <td>${badge(NEED_TONE[p.need] || "", t("need_" + p.need))}<div class="sub">${esc(p.need_reason)}</div></td>
-        <td class="num">${p.delta_at_full_mv != null ? num(p.delta_at_full_mv, 0) + " mV" : "–"}</td><td>${ago(p.last_balanced)}</td>
+        <td class="num">${p.delta_at_full_mv != null ? num(p.delta_at_full_mv, 0) + " mV" : "–"}</td>
+        <td class="num">${recHours(p.recommended_hours)}</td><td>${ago(p.last_balanced)}</td>
         <td><div class="actions" style="margin:0">
           <button class="btn" data-act="start_balancing" data-pack="${esc(p.topic)}" ${ses ? "disabled" : ""}>${t("start_bal")}</button>
           <button class="btn" data-act="stop_balancing" data-pack="${esc(p.topic)}">${t("stop_bal")}</button>
@@ -539,14 +542,27 @@ function pageBalancing(view) {
   }
 }
 
+function recHours(r) {
+  if (!r) return "–";
+  const unit = lang === "da" ? "t" : "h";
+  return `${num(r.hours, 1)} ${unit}<div class="sub">${esc(t("rec_hint", (r.rate_is_minimum ? "≥ " : "") + num(r.rate_mv_h, 2), r.sessions))}</div>`;
+}
+
 function sessionTable() {
   const rows = [];
   S.packs.forEach((p) => (p.balancing_log || []).forEach((b) => rows.push({ ...b, name: p.name })));
   rows.sort((a, b) => b.start - a.start);
   if (!rows.length) return `<div class="empty">${t("no_data")}</div>`;
-  return `<table><thead><tr><th>${t("pack")}</th><th>${t("start")}</th><th>${t("end")}</th><th class="num">${t("hours")}</th><th class="num">${t("before")}</th><th class="num">${t("after")}</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${fmtTime(r.start)}</td><td>${fmtTime(r.end)}</td><td class="num">${num(r.hours, 1)}</td>
-      <td class="num">${r.delta_before != null ? num(r.delta_before, 0) + " mV" : "–"}</td><td class="num">${r.delta_after != null ? num(r.delta_after, 0) + " mV" : "–"}</td></tr>`).join("")}
+  return `<table><thead><tr><th>${t("pack")}</th><th>${t("start")}</th><th>${t("end")}</th><th class="num">${t("hours")}</th><th class="num">${t("d_start")}</th><th class="num">${t("d_end")}</th><th class="num">${t("rate")}</th><th class="num">${t("after")}</th></tr></thead><tbody>
+    ${rows.map((r) => {
+      const start = r.delta_start != null ? r.delta_start : r.delta_before;
+      const end = r.delta_end != null ? r.delta_end : r.delta_after;
+      const rate = r.rate_mv_h != null ? (r.done_early ? "≥ " : "") + num(r.rate_mv_h, 2) : "–";
+      return `<tr><td>${esc(r.name)}</td><td>${fmtTime(r.start)}</td><td>${fmtTime(r.end)}</td><td class="num">${num(r.hours, 1)}</td>
+      <td class="num">${start != null ? num(start, 0) + " mV" : "–"}</td><td class="num">${end != null ? num(end, 0) + " mV" : "–"}</td>
+      <td class="num" title="${r.done_early ? esc(t("rate_min")) : ""}">${rate}${r.done_early ? ` ${badge("good", t("done_early"))}` : ""}</td>
+      <td class="num">${r.delta_after != null ? num(r.delta_after, 0) + " mV" : "–"}</td></tr>`;
+    }).join("")}
     </tbody></table>`;
 }
 
