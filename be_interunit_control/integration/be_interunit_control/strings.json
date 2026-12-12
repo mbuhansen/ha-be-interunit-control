@@ -116,6 +116,12 @@
       },
       "charge_taper": {
         "name": "Charge taper near full"
+      },
+      "pack_auto_allowed": {
+        "name": "May balance automatically"
+      },
+      "pack_balance_next": {
+        "name": "Balance at the next charge"
       }
     },
     "number": {

@@ -38,6 +38,8 @@ class Pack:
         self.has_multi = False  # it publishes /info_multi: an installation of several packs
         self.role_manual = False  # the role was set in the web UI: discovery leaves it alone
         self.profile_key = profiles.get(profile).key  # the battery type
+        self.auto_allowed = True  # auto balancing may pick it
+        self.balance_next = False  # balance it once the next charge stops, auto or not
         # Every cell, from <topic>/spec_data (Battery-Emulator's "send all cell voltages", once a minute)
         self.cells: list[float | None] = []
         self.cells_balancing: list[bool] = []
@@ -205,6 +207,8 @@ class Pack:
             "profile": self.profile_key,
             "profile_name": self.profile.name,
             "can_balance": self.profile.balancing_command,
+            "auto_allowed": self.auto_allowed,
+            "balance_next": self.balance_next,
             "online": self.online(now),
             "lwt": self.lwt,
             "age_s": round(now - self.last_seen, 1) if self.last_seen else None,

@@ -89,6 +89,18 @@ Under **Settings → Home Assistant sources** the inverter's battery power entit
 can be set. It is only shown next to the packs' sum, as a check. Kostal counts discharging as positive, hence the
 factor −1.
 
+## Per pack: auto and the next charge
+
+On the Balancing page each pack has two ticks, also switches on the pack's device in Home Assistant:
+
+- **May balance automatically** (on by default). Off: auto balancing never picks the pack. Start balancing by hand
+  still works.
+- **Balance at the next charge** (off by default, works with auto off too). When a charge stops (the controller
+  charged and then stays under 150 W for 2 minutes) and the controller's SoC, the one the inverter sees, is at the
+  start level (95 %) or more, the pack goes to balance for the balancing hours. The pack's own BMS SoC is not used, as
+  it may have drifted. The usual rules hold: one pack at a time and all others in; if not, it waits for the next
+  charge. The tick is cleared once the balancing starts. Predbat's prices are not checked: it is the owner's choice.
+
 ## Charge taper near full
 
 Off by default (switch on the Balancing page and in Home Assistant). Packs that are not well balanced do not all

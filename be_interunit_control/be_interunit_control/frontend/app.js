@@ -6,6 +6,7 @@ const T = {
   da: {
     taper: "Bremse ladning ved fuld", taper_hint: "Når én pakke er foran de andre og dens højeste celle når grænsen, sættes inverterens ladeeffekt 100 W ned pr. minut, så længe cellen er ved grænsen (aldrig op), til controlleren melder 100 % eller systemet aflader. Så skrives den gamle værdi tilbage.",
     taper_on: "Aktiv: {0} W (før {1} W), {2} er foran", taper_off: "Ikke aktiv", g_taper: "Bremse ladning ved fuld",
+    auto_allowed: "Må balancere automatisk", balance_next: "Balancér ved næste opladning",
     monitor: "Cellemonitor", cm_none: "Ingen cellespændinger endnu. Slå \"send alle cellespændinger\" til i MQTT-indstillingerne i Battery-Emulator; de kommer én gang i minuttet.",
     cm_frozen: "Pakken sover (balancerer) og sender ikke: de sidste rigtige værdier vises.", cm_soc_note: "Målt ved {0} % SoC: skævheden er mest retvisende over 90 %.",
     cm_avg: "Gennemsnit", cm_high: "Højeste", cm_low: "Laveste", cm_sd: "Spredning", cm_measured: "Målt", cm_missing: "{0} celler uden måling", cm_cell: "Celle", cm_module: "modul",
@@ -45,6 +46,7 @@ const T = {
   en: {
     taper: "Charge taper near full", taper_hint: "When one pack is ahead of the others and its highest cell reaches the limit, the inverter's charge rate is lowered by 100 W a minute while the cell is at the limit (never raised) until the controller reports 100 % or the system discharges. Then the old value is written back.",
     taper_on: "Active: {0} W (was {1} W), {2} is ahead", taper_off: "Not active", g_taper: "Charge taper near full",
+    auto_allowed: "May balance automatically", balance_next: "Balance at the next charge",
     monitor: "Cell monitor", cm_none: "No cell voltages yet. Turn on \"send all cell voltages\" in Battery-Emulator's MQTT settings; they come once a minute.",
     cm_frozen: "The pack is asleep (balancing) and does not send: the last real values are shown.", cm_soc_note: "Measured at {0} % SoC: the spread tells most above 90 %.",
     cm_avg: "Average", cm_high: "Highest", cm_low: "Lowest", cm_sd: "Spread (SD)", cm_measured: "Measured", cm_missing: "{0} cells without a reading", cm_cell: "Cell", cm_module: "module",
@@ -633,11 +635,13 @@ function pageBalancing(view) {
       <div class="chart" id="c-soc"></div>
     </div>
     <div class="card"><h2>${t("need")}</h2>
-      <table><thead><tr><th>${t("pack")}</th><th>${t("status")}</th><th>${t("need")}</th><th class="num">${t("delta_full")}</th><th class="num">${t("rec_hours")}</th><th>${t("last_bal")}</th><th></th></tr></thead><tbody>
+      <table><thead><tr><th>${t("pack")}</th><th>${t("status")}</th><th>${t("need")}</th><th class="num">${t("delta_full")}</th><th class="num">${t("rec_hours")}</th><th>${t("last_bal")}</th><th>${t("auto_allowed")}</th><th>${t("balance_next")}</th><th></th></tr></thead><tbody>
       ${S.packs.map((p) => `<tr><td>${esc(p.name)}</td><td>${badge(STATUS_TONE[p.status] || "", t("st_" + p.status))}</td>
         <td>${badge(NEED_TONE[p.need] || "", t("need_" + p.need))}<div class="sub">${esc(p.need_reason)}</div></td>
         <td class="num">${p.delta_at_full_mv != null ? num(p.delta_at_full_mv, 0) + " mV" : "–"}</td>
         <td class="num">${recHours(p.recommended_hours)}</td><td>${ago(p.last_balanced)}</td>
+        <td>${p.can_balance === false ? "–" : `<input type="checkbox" data-flag="auto_allowed" data-pack="${esc(p.topic)}" aria-label="${esc(t("auto_allowed") + " " + p.name)}" ${p.auto_allowed !== false ? "checked" : ""}>`}</td>
+        <td>${p.can_balance === false ? "–" : `<input type="checkbox" data-flag="balance_next" data-pack="${esc(p.topic)}" aria-label="${esc(t("balance_next") + " " + p.name)}" ${p.balance_next ? "checked" : ""}>`}</td>
         <td><div class="actions" style="margin:0">
           ${p.can_balance === false ? `<span class="sub">${esc(p.profile_name)}: ${t("no_cmd")}</span>` : `
           <button class="btn" data-act="start_balancing" data-pack="${esc(p.topic)}" ${ses ? "disabled" : ""}>${t("start_bal")}</button>
@@ -649,6 +653,12 @@ function pageBalancing(view) {
     const ok = await post("api/settings", { auto_balancing: e.target.checked });
     if (!ok) e.target.checked = !e.target.checked;
   };
+  view.querySelectorAll("[data-flag]").forEach((cb) => {
+    cb.onchange = async (e) => {
+      const ok = await post("api/packs", { topic: cb.dataset.pack, [cb.dataset.flag]: e.target.checked });
+      if (!ok) e.target.checked = !e.target.checked;
+    };
+  });
   $("#taper").onchange = async (e) => {
     const ok = await post("api/settings", { taper_enabled: e.target.checked });
     if (!ok) e.target.checked = !e.target.checked;

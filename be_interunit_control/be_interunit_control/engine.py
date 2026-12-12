@@ -54,6 +54,9 @@ START_STALE_S = 60.0  # a Start balancing that could not be sent within this is 
 HELD_RETRY_S = 900.0  # a pack the pilot opened and let in again, still carrying nothing: RESUME again after this
 HELD_TRIES = 12
 AUTO_AGAIN_AFTER_S = 24 * 3600.0  # auto: a pack whose balancing just ended (or was stopped) waits this long
+NEXT_CHARGE_W = 300.0  # balance at the next charge: charging is the controller above this
+NEXT_IDLE_W = 150.0  # and it has stopped once it stays at or below this
+NEXT_IDLE_S = 120.0  # for this long
 TAPER_CHARGE_W = 300.0  # charging: the controller's power above this
 TAPER_EVERY_S = 60.0  # one step down a minute
 TAPER_DISCHARGE_S = 120.0  # discharging this long ends it
@@ -74,6 +77,8 @@ class Engine:
         for topic, cfg in (state.get("packs") or {}).items():
             self.packs[topic] = Pack(topic, cfg.get("name"), cfg.get("role", "pack"), cfg.get("controller"), cfg.get("profile"))
             self.packs[topic].role_manual = bool(cfg.get("role_manual"))
+            self.packs[topic].auto_allowed = cfg.get("auto_allowed", True) is not False
+            self.packs[topic].balance_next = bool(cfg.get("balance_next"))
         for topic, m in (state.get("models") or {}).items():
             self.models[topic] = PackModel(m)
         self.session: dict[str, Any] | None = state.get("session")
@@ -94,6 +99,8 @@ class Engine:
         self.session_ended: dict[str, float] = dict(state.get("session_ended") or {})
         # Charge taper: {"restore": W written back at the end, "limit": W now, "leader", "since", "step_at", ...}
         self.taper: dict[str, Any] = dict(state.get("taper") or {})
+        self.charging_seen = False  # balance at the next charge: the system has charged since the last stop
+        self.charge_idle_since: float | None = None
         if self.taper:
             self.taper["release"] = "the add-on restarted"  # nothing is known about the time between: give it back
         self.multi_sleep_said = False
@@ -137,7 +144,15 @@ class Engine:
             {
                 "settings": self.settings.to_dict(),
                 "packs": {
-                    t: {"name": p.name, "role": p.role, "controller": p.controller, "role_manual": p.role_manual, "profile": p.profile_key}
+                    t: {
+                        "name": p.name,
+                        "role": p.role,
+                        "controller": p.controller,
+                        "role_manual": p.role_manual,
+                        "profile": p.profile_key,
+                        "auto_allowed": p.auto_allowed,
+                        "balance_next": p.balance_next,
+                    }
                     for t, p in self.packs.items()
                 },
                 "models": {t: m.to_dict() for t, m in self.models.items()},
@@ -402,6 +417,7 @@ class Engine:
             ("session", self._run_session),
             ("plan", self._run_plan),
             ("rejoin", self._run_rejoin),
+            ("next_charge", self._run_balance_next),
             ("taper", self._run_taper),
             ("held", self._check_held),
             ("queue", self._send_queue),
@@ -719,6 +735,8 @@ class Engine:
             level, _ = model.need(self.settings, now)
             if level == "ok" or not pack.profile.balancing_command:
                 continue  # a type that cannot be told to balance gets no plan; its need is still shown
+            if not pack.auto_allowed:
+                continue  # left out of auto balancing by the owner
             score = (2 if level == "needed" else 1) * 1000 + (model.last_delta or 0)
             if best is None or score > best[0]:
                 best = (score, pack, level)
@@ -808,6 +826,48 @@ class Engine:
         self._queue(Command(pack.topic, "STARTBALANCING", "1"), now)
         self.log(f"start balancing for {hours:.0f} h ({by})", pack.name, "info", now)
         self.dirty = True
+
+    def _run_balance_next(self, now: float) -> None:
+        """'Balance at the next charge': once a charge stops with the controller's SoC (the one the inverter sees, not
+        a pack's BMS that may have drifted) at the start level, the marked pack goes to balance, auto or not."""
+        controller = self.controller_of()
+        if controller is None or not controller.online(now) or controller.power is None:
+            self.charge_idle_since = None
+            return
+        power = controller.power
+        if power > NEXT_CHARGE_W:
+            self.charging_seen = True
+            self.charge_idle_since = None
+            return
+        if not self.charging_seen or power > NEXT_IDLE_W:
+            self.charge_idle_since = None
+            return
+        self.charge_idle_since = self.charge_idle_since or now
+        if now - self.charge_idle_since < NEXT_IDLE_S:
+            return
+        self.charging_seen = False  # this stop is taken
+        self.charge_idle_since = None
+        marked = [p for p in self.pack_list() if p.balance_next]
+        if not marked:
+            return
+        soc = controller.get("SOC")
+        if soc is None or soc < self.settings.start_soc:
+            names = ", ".join(p.name for p in marked)
+            self.log(f"the charge stopped at {soc if soc is not None else '?'} %: {names} waits for the next charge", None, "info", now)
+            return
+        # Several marked: the one with the largest delta near full goes first, the rest wait
+        def delta(p: Pack) -> float:
+            m = self.models.get(p.topic)
+            return (m.last_delta or 0.0) if m else 0.0
+
+        pack = max(marked, key=delta)
+        blocker = self._start_blocker(pack, now)
+        if blocker:
+            self.log(f"balance at the next charge not started: {blocker}; it waits for the next charge", pack.name, "warning", now)
+            return
+        pack.balance_next = False
+        self._start_balancing(pack, "next charge", now)
+        self.dirty = self.urgent = True
 
     # --- rejoin assist -----------------------------------------------------------------------------------------
 
@@ -985,11 +1045,26 @@ class Engine:
         return f"unknown action {action}"
 
     def set_pack(
-        self, topic: str, name: str | None, role: str | None, controller: str | None, profile: str | None = None
+        self,
+        topic: str,
+        name: str | None,
+        role: str | None,
+        controller: str | None,
+        profile: str | None = None,
+        auto_allowed: bool | None = None,
+        balance_next: bool | None = None,
     ) -> str | None:
         pack = self.packs.get(topic)
         if pack is None:
             return "unknown emulator"
+        if any(v is not None and not isinstance(v, bool) for v in (auto_allowed, balance_next)):
+            return "auto_allowed and balance_next must be true or false"
+        if auto_allowed is not None and auto_allowed != pack.auto_allowed:
+            pack.auto_allowed = auto_allowed
+            self.log("may be balanced automatically" if auto_allowed else "left out of auto balancing", pack.name, "info")
+        if balance_next is not None and balance_next != pack.balance_next:
+            pack.balance_next = balance_next
+            self.log("balance at the next charge" if balance_next else "balance at the next charge: cancelled", pack.name, "info")
         if any(v is not None and not isinstance(v, str) for v in (name, role, controller, profile)):
             return "name, role, controller and battery type must be text"
         if profile is not None and profile not in PROFILES:

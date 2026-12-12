@@ -116,6 +116,12 @@
       },
       "charge_taper": {
         "name": "Bremse ladning ved fuld"
+      },
+      "pack_auto_allowed": {
+        "name": "Må balancere automatisk"
+      },
+      "pack_balance_next": {
+        "name": "Balancér ved næste opladning"
       }
     },
     "number": {

@@ -36,6 +36,11 @@ Status: first version, not yet run live.
   reaches Predbat. The pack's SoC is used once, as a first guess before the first fixed point.
 - **Cell monitor**: with "send all cell voltages" on in Battery-Emulator, every cell of every pack as bars, to see
   which cells and modules are out of line.
+- **Per pack on the Balancing page** (and as switches in Home Assistant): *May balance automatically* (on by
+  default; off keeps auto balancing from ever picking the pack) and *Balance at the next charge* (works with auto off
+  too): once a charge stops (the controller under 150 W for 2 minutes after charging) with the controller's SoC at
+  95 % or more, the marked pack goes to balance for the set hours, if no other pack balances and the others are in.
+  It is cleared once started; below 95 % it waits for the next charge.
 - **Charge taper near full** (switch, off by default): while charging, when one pack is ahead of the others (its SoC
   3 points above the lowest pack's) and its highest cell reaches 4.095 V, the inverter's charge rate
   (`number.plenticore_l_g3_set_charge_rate`) is lowered gently: first to 100 W below the charge power that flows, then

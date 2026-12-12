@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0
+
+- Per pack on the Balancing page and as switches in Home Assistant: "May balance automatically" (off: auto never
+  picks it) and "Balance at the next charge" (also with auto off): when a charge stops with the controller's SoC at
+  95 % or more, the pack goes to balance for the set hours, once.
+
 ## 0.6.0
 
 - New, off by default: charge taper near full. When one pack is ahead of the others (SoC 3 points above the lowest)

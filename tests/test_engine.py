@@ -474,3 +474,37 @@ def test_charge_taper_gives_the_rate_back_after_a_restart_or_when_switched_off(t
     e2.settings.taper_enabled = False
     run(e2, T0 + 200)
     assert writes[-1][3] == 11900 and e2.taper == {}
+
+
+def test_balance_at_the_next_charge_works_with_auto_off_and_uses_the_controllers_soc(tmp_path):
+    e, sent = setup(tmp_path)
+    assert not e.settings.auto_balancing
+    assert e.set_pack(PACKS[2], None, None, None, None, None, True) is None
+    for t, power in ((T0, 5000.0), (T0 + 60, 3000.0)):  # charging
+        feed(e, t, ctrl_power=power, ctrl_soc=90.0)
+        run(e, t)
+    for t in (T0 + 120, T0 + 250):  # stopped, but the controller says 90 %: waits
+        feed(e, t, ctrl_power=0.0, ctrl_soc=90.0)
+        run(e, t)
+    assert e.session is None and e.packs[PACKS[2]].balance_next
+    for t, power, soc in ((T0 + 300, 4000.0, 97.0), (T0 + 400, 50.0, 100.0), (T0 + 530, 50.0, 100.0)):
+        feed(e, t, ctrl_power=power, ctrl_soc=soc, **{PACKS[2]: {"soc": 80.0}})  # the pack's BMS says 80: not used
+        run(e, t)
+    assert e.session and e.session["pack"] == PACKS[2] and e.session["by"] == "next charge"
+    assert not e.packs[PACKS[2]].balance_next  # once
+    drain(e, T0 + 531)
+    assert (PACKS[2], "STARTBALANCING", "1") in sent.commands()
+
+
+def test_a_pack_left_out_of_auto_balancing_is_never_planned(tmp_path):
+    e, _ = setup(tmp_path)
+    m0, m2 = e.models[PACKS[0]], e.models[PACKS[2]]
+    m0.delta_daily = [{"date": "a", "mv": 30, "t": T0}, {"date": "b", "mv": 32, "t": T0}]
+    m2.delta_daily = [{"date": "a", "mv": 20, "t": T0}, {"date": "b", "mv": 21, "t": T0}]
+    assert e._candidate(T0)[0].topic == PACKS[0]
+    e.set_pack(PACKS[0], None, None, None, None, False)
+    assert e._candidate(T0)[0].topic == PACKS[2]
+    e.save()
+    e2 = Engine(Store(tmp_path))
+    assert e2.packs[PACKS[0]].auto_allowed is False and e2.packs[PACKS[2]].auto_allowed
+    assert e.set_pack(PACKS[0], None, None, None, None, "yes") is not None  # must be true or false

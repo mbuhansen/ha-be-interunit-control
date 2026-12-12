@@ -90,7 +90,13 @@ def make_app(engine: Engine) -> web.Application:
         if not isinstance(body, dict):
             return _json({"error": "bad request"}, 400)
         error = engine.set_pack(
-            str(body.get("topic", "")), body.get("name"), body.get("role"), body.get("controller"), body.get("profile")
+            str(body.get("topic", "")),
+            body.get("name"),
+            body.get("role"),
+            body.get("controller"),
+            body.get("profile"),
+            body.get("auto_allowed"),
+            body.get("balance_next"),
         )
         engine.save()
         return _json({"ok": error is None, "error": error}, 200 if error is None else 400)
