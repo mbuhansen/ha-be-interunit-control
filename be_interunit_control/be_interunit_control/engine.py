@@ -534,8 +534,9 @@ class Engine:
         return None
 
     async def _run_taper(self, now: float) -> None:
-        """Near full, a pack ahead of the others gets the charge rate lowered step by step, never raised again until
-        the controller reports 100 % or the system discharges; then the rate it had is written back."""
+        """Near full, a pack ahead of the others gets the charge rate lowered by one step (100 W) a minute while its
+        highest cell is at the limit, held while it is below, never raised again until the controller reports 100 % or
+        the system discharges; then the rate it had is written back."""
         s, tp = self.settings, self.taper
         controller = self.controller_of()
         online = bool(controller and controller.online(now))
@@ -572,7 +573,8 @@ class Engine:
             if found is None or now - tp.get("step_at", 0.0) < TAPER_EVERY_S or power <= TAPER_CHARGE_W:
                 return
             leader, lead = found
-            target = max(floor, (power * s.taper_step) // 100 * 100)
+            # Gently: one step below the limit, and only while the leading pack is still at the limit voltage
+            target = max(floor, tp["limit"] - s.taper_step_w)
             if target < tp["limit"] and await self._write_charge_rate(target):
                 self.log(
                     f"{leader.name} is ahead ({leader.cell_max_v:.3f} V, +{lead:.1f} %): charge rate {tp['limit']:.0f} → {target:.0f} W",
@@ -595,7 +597,8 @@ class Engine:
         if restore is None:
             return  # the rate to give back must be known first
         leader, lead = found
-        target = max(floor, (power * s.taper_step) // 100 * 100)
+        # The first step: one step below the charge power that flows (the rate itself is far above it)
+        target = max(floor, (power - s.taper_step_w) // 100 * 100)
         if target >= restore or not await self._write_charge_rate(target):
             return
         self.taper = {"restore": restore, "limit": target, "leader": leader.topic, "since": now, "step_at": now}

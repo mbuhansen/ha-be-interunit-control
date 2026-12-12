@@ -413,31 +413,33 @@ def charge(e, t, lead_cell=4.096, lead_soc=97.0, power=6000.0, ctrl_soc=96.0):
             PACKS[2]: {"soc": 93.0, "cell_max": 4.07, "cell_min": 4.06}})
 
 
-def test_charge_taper_lowers_only_and_gives_the_rate_back_at_100(tmp_path):
+def test_charge_taper_lowers_gently_only_at_the_limit_and_gives_the_rate_back_at_100(tmp_path):
     e, writes = taper_setup(tmp_path)
     charge(e, T0, lead_cell=4.090)  # not yet at 4.095
     run(e, T0)
     assert writes == []
-    charge(e, T0 + 10)
+    charge(e, T0 + 10, power=3050)
     run(e, T0 + 10)
-    assert writes[-1][3] == 4200 and e.taper["restore"] == 11900  # 70 % of 6000 W
-    charge(e, T0 + 30, power=4000)
+    assert writes[-1][3] == 2900 and e.taper["restore"] == 11900  # 100 W below what flows
+    charge(e, T0 + 30, power=2900)
     run(e, T0 + 30)
     assert len(writes) == 1  # one step a minute
-    charge(e, T0 + 80, power=4000)
+    charge(e, T0 + 80, power=2900)
     run(e, T0 + 80)
     assert writes[-1][3] == 2800
-    charge(e, T0 + 150, power=6000)  # more power again: never raised
+    charge(e, T0 + 150, lead_cell=4.093, power=2800)  # below the limit: held, not lowered
     run(e, T0 + 150)
-    assert writes[-1][3] == 2800
-    for i in range(6):
-        charge(e, T0 + 220 + i * 70, power=1000)
-        run(e, T0 + 220 + i * 70)
+    assert writes[-1][3] == 2800 and len(writes) == 2
+    charge(e, T0 + 220, power=2800)  # at the limit again: on down
+    run(e, T0 + 220)
+    assert writes[-1][3] == 2700
+    for i in range(20):
+        charge(e, T0 + 300 + i * 70, power=1500)
+        run(e, T0 + 300 + i * 70)
     assert writes[-1][3] == 1200  # never below 400 W per pack
-    charge(e, T0 + 800, power=200, ctrl_soc=100.0)
-    run(e, T0 + 800)
+    charge(e, T0 + 2000, power=200, ctrl_soc=100.0)
+    run(e, T0 + 2000)
     assert writes[-1][3] == 11900 and e.taper == {}
-
 
 def test_charge_taper_needs_a_pack_ahead_and_ends_on_discharge(tmp_path):
     e, writes = taper_setup(tmp_path)

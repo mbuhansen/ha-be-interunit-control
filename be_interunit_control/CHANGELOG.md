@@ -3,8 +3,9 @@
 ## 0.6.0
 
 - New, off by default: charge taper near full. When one pack is ahead of the others (SoC 3 points above the lowest)
-  and its highest cell reaches 4.095 V while charging, the inverter's charge rate is lowered each minute to 70 % of
-  the charge power, never below 400 W per pack and never raised, until the controller reports 100 % or the system
+  and its highest cell reaches 4.095 V while charging, the inverter's charge rate is lowered gently: 100 W below the
+  charge power that flows, then 100 W a minute while that cell is still at 4.095 V, never below 400 W per pack and
+  never raised, until the controller reports 100 % or the system
   discharges; then the old rate is written back. A switch in Home Assistant and on the Balancing page.
 
 ## 0.5.0
