@@ -308,7 +308,11 @@ def test_inverter_stopped_at_its_minimum_sets_every_pack_in_to_zero(tmp_path):
     feed(e, T0 + 340, ctrl_soc=5.0, ctrl_power=0)
     run(e, T0 + 340)
     assert all(e.models[p].energy_wh == 0 and e.models[p].anchor == "empty" for p in PACKS)
-    assert e.system(T0 + 340)["stored_kwh"] == 0
+    sysfig = e.system(T0 + 340)
+    # Predbat's scale: at the inverter's minimum the stored energy is its reserve, 5 % of the capacity
+    assert sysfig["stored_kwh"] == sysfig["reserve_kwh"] > 0
+    assert abs(sysfig["reserve_kwh"] - sysfig["capacity_online_kwh"] * 0.05) < 0.02
+    assert sysfig["stored_usable_kwh"] == 0 and sysfig["stored_soc"] == 5.0
     assert e.empty_done
 
 

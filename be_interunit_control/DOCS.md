@@ -84,5 +84,6 @@ is only shown next to the packs' sum, as a check. Kostal counts discharging as p
 
 When the stored energy has matched the inverter for a few days, point Predbat's `soc_kw` at
 `sensor.be_interunit_control_stored_energy`. You can also point `soc_max` at
-`sensor.be_interunit_control_usable_capacity_online`. The stored energy counts from the inverter's minimum, so set
-Predbat's reserve to 0 when it reads these.
+`sensor.be_interunit_control_usable_capacity_online`. Both are on Predbat's scale: 0 to 100 %, with the inverter's
+minimum (5 %) inside, so Predbat's own reserve lands where the inverter stops. The energy that can be taken out above
+the minimum is the attribute `stored_usable_kwh`.

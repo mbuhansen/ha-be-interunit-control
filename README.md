@@ -32,6 +32,10 @@ Status: first version, not yet run live.
   minimum (the controller's SoC, the one the inverter sees, at the minimum and its power under 150 W for 2 minutes).
   When the inverter raises its minimum in the cold, the stop counts as that share of the capacity above 0. The pack's
   SoC is used only once, as a first guess before the first fixed point. Only packs that are in count.
+- **Predbat's scale**: Predbat counts its battery from 0 to `soc_max` with its reserve (5 %) inside `soc_kw`, where
+  the inverter stops. So the sensors give it that scale: the capacity is the counted one / 0.95 and the stored energy
+  is the counted energy above the minimum plus 5 % of that capacity. At the inverter's stop it shows Predbat's
+  reserve, not 0. The energy above the minimum is an attribute and is shown in the app.
 - **Balancing need**: the cell delta measured near full (SoC > 90 %, current < 5 A, median over 10 minutes, once a
   day). *Watch* at 10 mV, *needed* at 15 mV (2 of the last 3), or after 90 days.
 - **Balancing window**: at least 12 hours (12–24) in which the other packs cover everything Predbat expects to take

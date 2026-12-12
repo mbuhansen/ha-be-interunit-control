@@ -129,12 +129,12 @@ class PackModel:
         self.cap_readings = [r for r in self.cap_readings if now - r["t"] <= CAP_WINDOW_S][-CAP_READINGS_KEPT:]
         return True
 
-    def capacity(self, pack: Pack | None = None, now: float | None = None) -> tuple[float, str]:
-        """Usable capacity in Wh and where it comes from: full (measured at full), counted, bms (preliminary), soh or
-        nominal."""
+    def capacity(self, pack: Pack | None = None, now: float | None = None, base: float = 5.0) -> tuple[float, str]:
+        """Capacity in Wh on Predbat's scale (0 to 100 %, the inverter's minimum at base %) and where it comes from:
+        counted (between full and the minimum, scaled up), full (the BMS at full), bms (preliminary), soh or nominal."""
         counted = self.counted_capacity(now)
         if counted:
-            return counted["wh"], "counted"
+            return counted["wh"] / (1.0 - base / 100.0), "counted"
         held = self.held_capacity(now)
         if held:
             return held["wh"], held["src"]
@@ -144,6 +144,10 @@ class PackModel:
         if pack is not None and pack.soh:
             return nominal * pack.soh / 100.0, "soh"
         return nominal, "nominal"
+
+    def usable_wh(self, pack: Pack | None = None, now: float | None = None, base: float = 5.0) -> float:
+        """What can be taken out between full and the inverter's minimum: the frame the energy is counted in."""
+        return self.capacity(pack, now, base)[0] * (1.0 - base / 100.0)
 
     @staticmethod
     def nominal_wh(pack: Pack | None) -> float:
@@ -177,7 +181,7 @@ class PackModel:
             self.recent_delta = []
             return events
 
-        cap, _ = self.capacity(pack, now)
+        cap = self.usable_wh(pack, now, settings.inverter_min_soc)
         soc = pack.soc or 0.0
         current = pack.current or 0.0
         power = pack.power or 0.0
@@ -234,7 +238,7 @@ class PackModel:
                     events.append(f"capacity counted from the inverter's minimum to full: {sw['net_wh'] / 1000:.2f} kWh")
             if self.anchor != "full":
                 events.append("full: energy set to the capacity")
-            cap, _ = self.capacity(pack, now)
+            cap = self.usable_wh(pack, now, settings.inverter_min_soc)
             self.energy_wh = cap
             self.anchor, self.anchor_at = "full", now
             self.swing = {"from": "full", "net_wh": 0.0, "t": now, "broken": False, "ok": True}
@@ -254,7 +258,7 @@ class PackModel:
             sw["ok"] = False
             if self._learn(-sw["net_wh"], now, self.nominal_wh(pack)):
                 events.append(f"capacity counted from full to the inverter's minimum: {-sw['net_wh'] / 1000:.2f} kWh")
-        cap, _ = self.capacity(pack, now)
+        cap = self.usable_wh(pack, now, settings.inverter_min_soc)
         if self.anchor != "empty":
             events.append("inverter's minimum: energy set to 0" if same_minimum else f"inverter's minimum at {min_soc:.0f} %: energy set from it")
         self.energy_wh = max(0.0, cap * (min_soc - base) / (100.0 - base))

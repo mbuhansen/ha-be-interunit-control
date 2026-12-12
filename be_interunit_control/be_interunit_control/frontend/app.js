@@ -9,7 +9,7 @@ const T = {
     none: "ingen", of_total: "af {0} kWh i alt", reserve: "reserve {0} kWh", compare: "Sammenlign: {0}",
     soc: "SoC", capacity: "Brugbar kapacitet", energy: "Lagret", delta_full: "Delta ved fuld", delta_now: "Delta nu",
     voltage: "Spænding", power: "Effekt", gap: "Spændingsforskel", last_bal: "Sidst balanceret", need: "Behov",
-    source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "BMS ved fuld", src_counted: "talt mellem fuld og inverterens minimum", anchor_soc: "foreløbig, fra SoC", anchor_full: "fuld", anchor_empty: "inverterens minimum", inv_power: "Inverter {0} kW · pakker {1} kW", inv_min: "0 kWh ved {0} %",
+    source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "BMS ved fuld", src_counted: "talt mellem fuld og inverterens minimum", anchor_soc: "foreløbig, fra SoC", anchor_full: "fuld", anchor_empty: "inverterens minimum", inv_power: "Inverter {0} kW · pakker {1} kW", inv_min: "{0} kWh over minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh over minimum",
     st_online: "Online", st_balancing: "Balancerer", st_offline: "Offline", st_fault: "Fejl", st_paused: "Pauset",
     st_waiting_to_reconnect: "Venter på ind-kobling",
     need_ok: "OK", need_watch: "Hold øje", need_needed: "Nødvendig",
@@ -42,7 +42,7 @@ const T = {
     none: "none", of_total: "of {0} kWh in total", reserve: "reserve {0} kWh", compare: "Compare: {0}",
     soc: "SoC", capacity: "Usable capacity", energy: "Stored", delta_full: "Delta at full", delta_now: "Delta now",
     voltage: "Voltage", power: "Power", gap: "Voltage gap", last_bal: "Last balanced", need: "Need",
-    source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "BMS at full", src_counted: "counted between full and the inverter's minimum", anchor_soc: "preliminary, from the SoC", anchor_full: "full", anchor_empty: "inverter's minimum", inv_power: "Inverter {0} kW · packs {1} kW", inv_min: "0 kWh at {0} %",
+    source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "BMS at full", src_counted: "counted between full and the inverter's minimum", anchor_soc: "preliminary, from the SoC", anchor_full: "full", anchor_empty: "inverter's minimum", inv_power: "Inverter {0} kW · packs {1} kW", inv_min: "{0} kWh above the minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh above the minimum",
     st_online: "Online", st_balancing: "Balancing", st_offline: "Offline", st_fault: "Fault", st_paused: "Paused",
     st_waiting_to_reconnect: "Waiting to reconnect",
     need_ok: "OK", need_watch: "Watch", need_needed: "Needed",
@@ -210,10 +210,10 @@ function pageOverview(view) {
   view.innerHTML = `
     <div class="row">
       <div class="card"><h2>${t("stored")}</h2><div class="hero">${num(sys.stored_kwh, 1)}<small>kWh</small></div>
-        <div class="sub">${sys.stored_soc != null ? num(sys.stored_soc, 0) + " %" : "–"} · ${t("inv_min", num(sys.inverter_min_soc, 0))}</div>${cmp}
+        <div class="sub">${sys.stored_soc != null ? num(sys.stored_soc, 0) + " %" : "–"} · ${esc(t("inv_min", num(sys.stored_usable_kwh, 1), num(sys.inverter_min_soc, 0), num(sys.reserve_kwh, 1)))}</div>${cmp}
         ${sys.inverter_power_w != null ? `<div class="sub">${esc(t("inv_power", num(sys.inverter_power_w / 1000, 2), num(sys.packs_power_w / 1000, 2)))}</div>` : ""}</div>
       <div class="card"><h2>${t("online_cap")}</h2><div class="hero">${num(sys.capacity_online_kwh, 1)}<small>kWh</small></div>
-        <div class="sub">${t("of_total", num(sys.capacity_total_kwh, 1))}</div></div>
+        <div class="sub">${t("of_total", num(sys.capacity_total_kwh, 1))} · ${esc(t("usable_over", num(sys.usable_online_kwh, 1)))}</div></div>
       <div class="card"><h2>${t("missing")}</h2><div class="hero">${num(sys.capacity_missing_kwh, 1)}<small>kWh</small></div>
         <div class="sub">${t("packs_out")}: ${sys.packs_out.length ? esc(sys.packs_out.join(", ")) : t("none")}</div></div>
       ${controllerCard(sys.controller)}
@@ -240,7 +240,7 @@ function packCard(p) {
     ${p.sleeping ? `<p class="sub">${t("frozen")}</p>` : ""}
     <dl class="kv">
       <dt>${t("energy")}</dt><dd>${num(p.energy_kwh, 2)} kWh${p.energy_anchor ? ` <span class="sub">(${esc(t("anchor_" + p.energy_anchor))})</span>` : ""}</dd>
-      <dt>${t("capacity")}</dt><dd>${num(p.capacity_kwh, 2)} kWh <span class="sub">(${esc(src)}${esc(when)})</span></dd>
+      <dt>${t("capacity")}</dt><dd>${num(p.capacity_kwh, 2)} kWh <span class="sub">(${esc(src)}${esc(when)}; ${esc(t("usable_over", num(p.usable_kwh, 2)))})</span></dd>
       <dt>${t("delta_now")}</dt><dd>${p.delta_mv != null ? num(p.delta_mv, 0) + " mV" : "–"}</dd>
       <dt>${t("delta_full")}</dt><dd>${p.delta_at_full_mv != null ? num(p.delta_at_full_mv, 0) + " mV" : "–"}</dd>
       <dt>${t("need")}</dt><dd>${badge(NEED_TONE[p.need] || "", t("need_" + p.need))}</dd>

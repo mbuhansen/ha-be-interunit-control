@@ -52,10 +52,11 @@ def _balancing_active(d: dict[str, Any]) -> str:
 
 SYSTEM = [
     Spec("stored_energy", lambda d: (d.get("system") or {}).get("stored_kwh"), **KWH,
-         attrs=lambda d: {"stored_soc": (d.get("system") or {}).get("stored_soc")}),
+         attrs=lambda d: {k: (d.get("system") or {}).get(k) for k in ("stored_soc", "stored_usable_kwh", "reserve_kwh")}),
     Spec("stored_soc", lambda d: (d.get("system") or {}).get("stored_soc"), PERCENTAGE, SensorDeviceClass.BATTERY,
          SensorStateClass.MEASUREMENT, 1),
-    Spec("usable_capacity_online", lambda d: (d.get("system") or {}).get("capacity_online_kwh"), **KWH),
+    Spec("usable_capacity_online", lambda d: (d.get("system") or {}).get("capacity_online_kwh"), **KWH,
+         attrs=lambda d: {k: (d.get("system") or {}).get(k) for k in ("usable_online_kwh", "reserve_kwh")}),
     Spec("usable_capacity_total", lambda d: (d.get("system") or {}).get("capacity_total_kwh"), **KWH),
     Spec("capacity_missing", lambda d: (d.get("system") or {}).get("capacity_missing_kwh"), **KWH,
          attrs=lambda d: {"packs_out": (d.get("system") or {}).get("packs_out") or []}),
@@ -70,7 +71,7 @@ PACK = [
     Spec("usable_capacity", lambda p: p.get("capacity_kwh"), **KWH, attrs=lambda p: {
         "source": p.get("capacity_source"), "measured_at": p.get("capacity_measured_at"),
         "bms_estimate_kwh": p.get("bms_capacity_kwh"), "learned_kwh": p.get("learned_capacity_kwh")}),
-    Spec("stored_energy", lambda p: p.get("energy_kwh"), **KWH, attrs=lambda p: {"anchor": p.get("energy_anchor")}),
+    Spec("stored_energy", lambda p: p.get("energy_kwh"), **KWH, attrs=lambda p: {"anchor": p.get("energy_anchor"), "above_minimum_kwh": p.get("energy_usable_kwh")}),
     Spec("soc", lambda p: p.get("soc"), PERCENTAGE, SensorDeviceClass.BATTERY, SensorStateClass.MEASUREMENT, 1),
     Spec("delta_at_full", lambda p: p.get("delta_at_full_mv"), UnitOfElectricPotential.MILLIVOLT, SensorDeviceClass.VOLTAGE,
          SensorStateClass.MEASUREMENT, 0, attrs=lambda p: {"history": p.get("delta_daily") or []}),

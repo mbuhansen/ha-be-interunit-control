@@ -238,7 +238,7 @@ class Engine:
             pack.delta_mv if valid else None,
             pack.soc if not asleep else None,
             1 if asleep else 0,
-            round(model.energy_wh / 1000.0, 3) if model.energy_wh is not None else None,
+            round(self.energy_kwh(pack), 3) if model.energy_wh is not None else None,
         ]
         self.history.setdefault(pack.topic, deque(maxlen=HISTORY_KEPT)).append(row)
 
@@ -298,9 +298,18 @@ class Engine:
                 self.waiting_since.pop(pack.topic, None)
 
     def capacity_kwh(self, pack: Pack) -> tuple[float, str]:
+        """On Predbat's scale: 0 to 100 %, with the inverter's usual minimum at its share (5 %)."""
         model = self.models.get(pack.topic) or PackModel()
-        wh, source = model.capacity(pack)
+        wh, source = model.capacity(pack, base=self.settings.inverter_min_soc)
         return wh / 1000.0, source
+
+    def energy_kwh(self, pack: Pack) -> float | None:
+        """On Predbat's scale: the energy counted above the inverter's minimum plus the share below it."""
+        model = self.models.get(pack.topic)
+        if model is None or model.energy_wh is None:
+            return None
+        cap, _ = self.capacity_kwh(pack)
+        return model.energy_wh / 1000.0 + cap * self.settings.inverter_min_soc / 100.0
 
     def system(self, now: float) -> dict[str, Any]:
         packs = self.pack_list()
@@ -311,20 +320,26 @@ class Engine:
             total_kwh += cap
             if self.status(pack, now) == "online":
                 online_kwh += cap
-                model = self.models.get(pack.topic)
-                if model and model.energy_wh is not None:
-                    stored_kwh += model.energy_wh / 1000.0
+                energy = self.energy_kwh(pack)
+                if energy is not None:
+                    stored_kwh += energy
             else:
                 out.append(pack.name)
         controller = self.controller_of()
+        share = 1.0 - self.settings.inverter_min_soc / 100.0
+        reserve = online_kwh * self.settings.inverter_min_soc / 100.0
         return {
+            # Predbat's scale: soc_kw and soc_max, with its reserve at the inverter's minimum
             "stored_kwh": round(stored_kwh, 2),
             "stored_soc": round(stored_kwh / online_kwh * 100.0, 1) if online_kwh else None,
             "capacity_online_kwh": round(online_kwh, 2),
             "capacity_total_kwh": round(total_kwh, 2),
             "capacity_missing_kwh": round(total_kwh - online_kwh, 2),
             "packs_out": out,
-            "reserve_kwh": 0.0,  # the stored energy counts from the inverter's minimum: nothing below it to keep
+            "reserve_kwh": round(reserve, 2),  # where the inverter stops: Predbat's reserve
+            # What can be taken out above the inverter's minimum
+            "usable_online_kwh": round(online_kwh * share, 2),
+            "stored_usable_kwh": round(max(0.0, stored_kwh - reserve), 2),
             "packs_power_w": round(sum((p.power or 0.0) for p in packs if self.status(p, now) == "online"), 1),
             "inverter_power_w": self.inverter.get("power_w"),
             "inverter_min_soc": self.min_soc(),
@@ -879,7 +894,9 @@ class Engine:
                     "learned_capacity_kwh": round(model.learned_wh / 1000.0, 2) if model.learned_wh else None,
                     "capacity_measured_at": (model.counted_capacity(now) or model.held_capacity(now) or {}).get("t"),
                     "capacity_readings": model.cap_readings[-20:],
-                    "energy_kwh": round(model.energy_wh / 1000.0, 2) if model.energy_wh is not None else None,
+                    "energy_kwh": round(self.energy_kwh(pack), 2) if model.energy_wh is not None else None,
+                    "usable_kwh": round(cap * (1.0 - self.settings.inverter_min_soc / 100.0), 2),
+                    "energy_usable_kwh": round(model.energy_wh / 1000.0, 2) if model.energy_wh is not None else None,
                     "energy_anchor": model.anchor,
                     "delta_at_full_mv": model.last_delta,
                     "delta_daily": model.delta_daily[-14:],

@@ -79,8 +79,9 @@ def test_first_guess_counts_from_the_inverters_minimum():
     m = PackModel()
     p = make(info(soc=52.5, soh=80))
     m.step(p, T0, s)
-    cap = m.capacity(p)[0]
-    assert m.anchor == "soc" and abs(m.energy_wh - cap * 0.5) < 0.01  # (52.5 - 5) / 95
+    usable = m.usable_wh(p)
+    assert abs(usable - m.capacity(p)[0] * 0.95) < 0.01  # above the inverter's 5 %
+    assert m.anchor == "soc" and abs(m.energy_wh - usable * 0.5) < 0.01  # (52.5 - 5) / 95
 
 
 def test_full_anchor_sets_energy_to_capacity_whatever_the_soc():
@@ -89,7 +90,7 @@ def test_full_anchor_sets_energy_to_capacity_whatever_the_soc():
     p = make(info(soc=80, cell_max=4.12, cell_min=4.10, current=0.5, soh=80))  # the SoC has drifted low
     m.step(p, T0, s)
     assert m.anchor == "full"
-    assert m.energy_wh == m.capacity(p)[0]
+    assert m.energy_wh == m.usable_wh(p)
 
 
 def discharge(m, p, s, t, steps, power=-9000.0, soc=60):
@@ -112,7 +113,8 @@ def test_capacity_counted_from_full_to_the_inverters_minimum_with_a_charge_betwe
     assert m.energy_wh == 0 and m.anchor == "empty"
     cap, src = m.capacity(p, t)
     assert src == "counted"
-    assert 15200 < cap < 15700
+    assert 15200 < m.usable_wh(p, t) < 15700
+    assert abs(cap * 0.95 - m.usable_wh(p, t)) < 0.01  # Predbat's scale: the 5 % below the minimum added
 
 
 def test_capacity_counted_from_the_minimum_to_full():
@@ -125,8 +127,7 @@ def test_capacity_counted_from_the_minimum_to_full():
     t += 60
     p.update_info(info(soc=99, cell_max=4.12, cell_min=4.10, current=0.5, power=200), t)
     m.step(p, t, s)
-    cap, src = m.capacity(p, t)
-    assert src == "counted" and 15800 < cap < 16200
+    assert m.capacity(p, t)[1] == "counted" and 15800 < m.usable_wh(p, t) < 16200
 
 
 def test_a_long_gap_or_a_raised_minimum_measures_nothing():
@@ -143,9 +144,8 @@ def test_a_long_gap_or_a_raised_minimum_measures_nothing():
     m2.step(p, T0, s)
     t = discharge(m2, p, s, T0, 100)
     m2.set_empty(p, t, s, 15.0)  # the inverter raised its minimum in the cold
-    cap, src = m2.capacity(p, t)
-    assert src != "counted"
-    assert abs(m2.energy_wh - cap * 10 / 95) < 0.01
+    assert m2.capacity(p, t)[1] != "counted"
+    assert abs(m2.energy_wh - m2.usable_wh(p, t) * 10 / 95) < 0.01
 
 
 def test_delta_measured_only_near_full_at_rest():

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- The stored energy and capacity sensors are on Predbat's scale: 0 to 100 %, with the inverter's minimum (5 %)
+  inside. Capacity = counted / 0.95, stored energy = counted above the minimum + 5 % of the capacity, so at the
+  inverter's stop it equals Predbat's reserve. The energy and capacity above the minimum are shown next to them
+  and as attributes. Predbat's reserve stays as it is.
+
 ## 0.3.0
 
 - Stored energy counts from 0 kWh at the inverter's minimum SoC to the capacity at full. Those are the only fixed
