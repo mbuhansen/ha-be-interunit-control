@@ -26,9 +26,7 @@ class Settings:
     rejoin_timeout_h: float = 6.0
     # Energy counting
     charge_efficiency: float = 0.96  # share of the charged DC energy that can be taken out again
-    full_cell_v: float = 4.10
     full_current_a: float = 3.0
-    empty_cell_v: float = 3.40
     # Automation (off: recommends and logs what it would do)
     auto_balancing: bool = False
     # Home Assistant sources
@@ -106,7 +104,5 @@ LIMITS: dict[str, tuple[float, float]] = {
     "rejoin_gap_v": (0.3, 1.5),
     "rejoin_timeout_h": (1, 24),
     "charge_efficiency": (0.8, 1.0),
-    "full_cell_v": (3.9, 4.2),
     "full_current_a": (0.5, 20),
-    "empty_cell_v": (3.0, 3.6),
 }

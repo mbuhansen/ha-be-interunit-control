@@ -11,8 +11,8 @@ from .pack import Pack
 from .settings import Settings
 
 DELTA_GAP_S = 120.0  # samples further apart than this do not belong to one measurement
-NOMINAL_WH = 22040.0  # what a BMW i3 94Ah BMS reports as total capacity, the same on every pack
-CAP_MIN_WH, CAP_MAX_WH = 8000.0, 24000.0  # a learned capacity outside this is a measuring error
+NOMINAL_WH = 22040.0  # without a pack to ask: a BMW i3 94Ah
+CAP_MIN_SHARE, CAP_MAX_SHARE = 0.35, 1.1  # a learned capacity outside this share of nominal is a measuring error
 MAX_GAP_S = 120.0  # longer without data: do not integrate across the gap
 BMS_SAMPLE_EVERY_S = 300.0
 BMS_SAMPLES_KEPT = 288  # one day of 5-minute samples
@@ -94,12 +94,23 @@ class PackModel:
             return self.learned_wh, "learned"
         if self.bms_estimate_wh:
             return self.bms_estimate_wh, "bms"
+        nominal = self.nominal_wh(pack)
         if pack is not None and pack.soh:
-            return NOMINAL_WH * pack.soh / 100.0, "soh"
-        return NOMINAL_WH, "nominal"
+            return nominal * pack.soh / 100.0, "soh"
+        return nominal, "nominal"
 
-    def _learn(self, cap_wh: float, now: float) -> bool:
-        if not (CAP_MIN_WH <= cap_wh <= CAP_MAX_WH):
+    @staticmethod
+    def nominal_wh(pack: Pack | None) -> float:
+        """The battery type's nominal capacity, or what the emulator reports as its total."""
+        if pack is None:
+            return NOMINAL_WH
+        if pack.profile.nominal_wh:
+            return pack.profile.nominal_wh
+        total = pack.total_wh
+        return total if total and total > 0 else NOMINAL_WH
+
+    def _learn(self, cap_wh: float, now: float, nominal_wh: float = NOMINAL_WH) -> bool:
+        if not (CAP_MIN_SHARE * nominal_wh <= cap_wh <= CAP_MAX_SHARE * nominal_wh):
             return False
         self.learned_wh = cap_wh if self.learned_wh is None else (1 - LEARN_WEIGHT) * self.learned_wh + LEARN_WEIGHT * cap_wh
         self.learned_n += 1
@@ -166,13 +177,13 @@ class PackModel:
         events: list[str] = []
         cell_max = pack.cell_max_v or 0.0
         cell_min = pack.cell_min_v or 9.0
-        full = cell_max >= settings.full_cell_v and abs(current) < settings.full_current_a and soc >= 95.0
-        empty = cell_min <= settings.empty_cell_v or soc <= 3.0
+        full = cell_max >= pack.profile.full_cell_v and abs(current) < settings.full_current_a and soc >= 95.0
+        empty = cell_min <= pack.profile.empty_cell_v or soc <= 3.0
 
         if full:
             if self.swing and self.swing.get("from") == "empty" and not self.swing.get("learned"):
                 span = 100.0 - self.swing["soc"]
-                if span >= MIN_SWING_PCT and self._learn(self.swing["net_wh"] / (span / 100.0), now):
+                if span >= MIN_SWING_PCT and self._learn(self.swing["net_wh"] / (span / 100.0), now, self.nominal_wh(pack)):
                     events.append(f"capacity learned from empty to full: {self.learned_wh / 1000:.2f} kWh")
             if self.anchor != "full":
                 events.append("full: energy set to the capacity")
@@ -183,7 +194,7 @@ class PackModel:
         elif empty:
             if self.swing and self.swing.get("from") == "full" and not self.swing.get("learned"):
                 span = 100.0 - soc
-                if span >= MIN_SWING_PCT and self._learn(-self.swing["net_wh"] / (span / 100.0), now):
+                if span >= MIN_SWING_PCT and self._learn(-self.swing["net_wh"] / (span / 100.0), now, self.nominal_wh(pack)):
                     events.append(f"capacity learned from full to empty: {self.learned_wh / 1000:.2f} kWh")
             cap, _ = self.capacity(pack)
             if self.anchor != "empty":
@@ -202,7 +213,7 @@ class PackModel:
             # Down from full and resting: the voltage-based (Havrla) SoC does not drift like the BMS SoC
             span = 100.0 - pack.soc_havrla
             if span >= MIN_SWING_PCT and self.swing["net_wh"] < 0:
-                if self._learn(-self.swing["net_wh"] / (span / 100.0), now):
+                if self._learn(-self.swing["net_wh"] / (span / 100.0), now, self.nominal_wh(pack)):
                     events.append(f"capacity learned from full to {pack.soc_havrla:.0f} % at rest: {self.learned_wh / 1000:.2f} kWh")
                 self.swing["learned"] = True
         return events

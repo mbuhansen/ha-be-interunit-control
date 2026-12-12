@@ -19,6 +19,7 @@ from . import VERSION
 from .balancing import Forecast, check_window, find_window, parse_series, price_threshold
 from .model import PackModel
 from .pack import Pack
+from .profiles import PROFILES
 from .rejoin import Command, PackView, Rejoin, restore_all
 from .settings import Settings
 from .store import Store
@@ -57,7 +58,7 @@ class Engine:
         self.packs: dict[str, Pack] = {}
         self.models: dict[str, PackModel] = {}
         for topic, cfg in (state.get("packs") or {}).items():
-            self.packs[topic] = Pack(topic, cfg.get("name"), cfg.get("role", "pack"), cfg.get("controller"))
+            self.packs[topic] = Pack(topic, cfg.get("name"), cfg.get("role", "pack"), cfg.get("controller"), cfg.get("profile"))
             self.packs[topic].role_manual = bool(cfg.get("role_manual"))
         for topic, m in (state.get("models") or {}).items():
             self.models[topic] = PackModel(m)
@@ -112,7 +113,7 @@ class Engine:
             {
                 "settings": self.settings.to_dict(),
                 "packs": {
-                    t: {"name": p.name, "role": p.role, "controller": p.controller, "role_manual": p.role_manual}
+                    t: {"name": p.name, "role": p.role, "controller": p.controller, "role_manual": p.role_manual, "profile": p.profile_key}
                     for t, p in self.packs.items()
                 },
                 "models": {t: m.to_dict() for t, m in self.models.items()},
@@ -486,8 +487,8 @@ class Engine:
             if model is None:
                 continue
             level, _ = model.need(self.settings, now)
-            if level == "ok":
-                continue
+            if level == "ok" or not pack.profile.balancing_command:
+                continue  # a type that cannot be told to balance gets no plan; its need is still shown
             score = (2 if level == "needed" else 1) * 1000 + (model.last_delta or 0)
             if best is None or score > best[0]:
                 best = (score, pack, level)
@@ -539,6 +540,8 @@ class Engine:
         self._start_balancing(pack, "auto", now)
 
     def _start_blocker(self, pack: Pack, now: float) -> str | None:
+        if not pack.profile.balancing_command:
+            return f"a {pack.profile.name} pack cannot be told to balance"
         if self.session is not None:
             return "another balancing is running"
         if self.rejoin.active:
@@ -716,6 +719,8 @@ class Engine:
         if action == "stop_balancing":
             if pack is None or pack.role != "pack":
                 return "unknown pack"
+            if not pack.profile.balancing_command:
+                return f"a {pack.profile.name} pack cannot be told to balance"
             self._queue(Command(pack.topic, "STOPBALANCING", "1"))
             if self.session and self.session["pack"] == pack.topic:
                 self.session["stop_sent"] = now
@@ -744,12 +749,16 @@ class Engine:
             return None
         return f"unknown action {action}"
 
-    def set_pack(self, topic: str, name: str | None, role: str | None, controller: str | None) -> str | None:
+    def set_pack(
+        self, topic: str, name: str | None, role: str | None, controller: str | None, profile: str | None = None
+    ) -> str | None:
         pack = self.packs.get(topic)
         if pack is None:
             return "unknown emulator"
-        if any(v is not None and not isinstance(v, str) for v in (name, role, controller)):
-            return "name, role and controller must be text"
+        if any(v is not None and not isinstance(v, str) for v in (name, role, controller, profile)):
+            return "name, role, controller and battery type must be text"
+        if profile is not None and profile not in PROFILES:
+            return f"battery type must be one of {', '.join(PROFILES)}"
         if role is not None:
             if role not in ("pack", "controller", "ignore"):
                 return "role must be pack, controller or ignore"
@@ -759,6 +768,9 @@ class Engine:
             pack.name = name.strip()[:40]
         if controller is not None:
             pack.controller = controller or None
+        if profile is not None and profile != pack.profile_key:
+            pack.profile_key = profile
+            self.log(f"battery type set to {pack.profile.name}", pack.name, "info")
         self.dirty = True
         return None
 
@@ -808,6 +820,7 @@ class Engine:
             "now": now,
             "mqtt_connected": self.mqtt_connected(),
             "settings": self.settings.to_dict(),
+            "profiles": [p.to_dict() for p in PROFILES.values()],
             "system": self.system(now),
             "packs": packs,
             "emulators": [p.to_dict(now) for p in self.packs.values() if p.role != "pack"],

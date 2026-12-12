@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import profiles
+from .profiles import Profile
+
 STALE_S = 90.0  # no /info for this long: the data is too old to act on
 ROLES = ("pack", "controller", "ignore")
 
@@ -22,7 +25,9 @@ def _num(value: Any) -> float | None:
 class Pack:
     """Live data of one emulator. role 'pack' is one BMW i3 pack, 'controller' the emulator that joins them."""
 
-    def __init__(self, topic: str, name: str | None = None, role: str = "pack", controller: str | None = None) -> None:
+    def __init__(
+        self, topic: str, name: str | None = None, role: str = "pack", controller: str | None = None, profile: str | None = None
+    ) -> None:
         self.topic = topic
         self.name = name or topic
         self.role = role
@@ -32,6 +37,11 @@ class Pack:
         self.raw: dict[str, Any] = {}
         self.has_multi = False  # it publishes /info_multi: an installation of several packs
         self.role_manual = False  # the role was set in the web UI: discovery leaves it alone
+        self.profile_key = profiles.get(profile).key  # the battery type
+
+    @property
+    def profile(self) -> Profile:
+        return profiles.get(self.profile_key)
 
     # --- input -------------------------------------------------------------------------------------------------
 
@@ -53,7 +63,8 @@ class Pack:
 
     @property
     def soc_havrla(self) -> float | None:
-        return self.get("bmwi3_soc_havrla")
+        key = self.profile.rest_soc_key
+        return self.get(key) if key else None
 
     @property
     def voltage(self) -> float | None:
@@ -118,6 +129,8 @@ class Pack:
     @property
     def sleeping(self) -> bool:
         """Balancing: the pack sleeps and the emulator keeps sending frozen values, which must not be used."""
+        if not self.profile.sleeps_when_balancing:
+            return False
         return self.balancing_status == "Active" or self.bms_status == "STANDBY"
 
     @property
@@ -134,13 +147,14 @@ class Pack:
         lo, hi, volt = self.cell_min_v, self.cell_max_v, self.voltage
         if lo is None or hi is None:
             return False
-        if not (2.5 <= lo <= 4.3 and 2.5 <= hi <= 4.3 and hi >= lo):
+        prof = self.profile
+        if not (prof.cell_min_v <= lo <= prof.cell_max_v and prof.cell_min_v <= hi <= prof.cell_max_v and hi >= lo):
             return False
         if hi - lo > 0.300:
             return False
         if lo == hi == 3.7:  # Battery-Emulator's default before the first reading
             return False
-        return volt is None or volt > 200
+        return volt is None or volt > prof.min_pack_v
 
     def usable(self, now: float) -> bool:
         """The live values may be used for counting and measuring."""
@@ -152,6 +166,9 @@ class Pack:
             "name": self.name,
             "role": self.role,
             "controller": self.controller,
+            "profile": self.profile_key,
+            "profile_name": self.profile.name,
+            "can_balance": self.profile.balancing_command,
             "online": self.online(now),
             "lwt": self.lwt,
             "age_s": round(now - self.last_seen, 1) if self.last_seen else None,

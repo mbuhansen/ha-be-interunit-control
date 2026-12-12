@@ -267,3 +267,26 @@ def test_negative_prices_threshold():
     base = datetime(2026, 12, 12, 0, 0).astimezone()
     f = Forecast([(base + timedelta(minutes=30 * i), -5.0) for i in range(48)], [], None)
     assert price_threshold(f, base, 0.1) == -4.5
+
+
+def test_lfp_pack_profile(tmp_path):
+    from be_interunit_control.model import PackModel
+    from be_interunit_control.pack import Pack
+
+    p = Pack("lfp1", profile="lfp")
+    p.update_info(info(voltage=52.0, cell_min=3.30, cell_max=3.32, total=15000, balancing="Active", bms="STANDBY"), T0)
+    assert p.cells_valid  # 3.3 V cells and a 52 V pack are real readings for LFP
+    assert not p.sleeping  # only BMW i3 packs sleep while they balance
+    assert PackModel().capacity(p)[0] == 15000 * 84 / 100  # nominal from the emulator's total_capacity, times SOH
+    assert Pack("x").profile.key == "bmw_i3"
+
+
+def test_type_without_the_command_cannot_be_started(tmp_path):
+    e, sent = setup(tmp_path)
+    assert e.set_pack(PACKS[0], None, None, None, "nmc") is None
+    assert "cannot be told to balance" in e.action("start_balancing", PACKS[0], T0)
+    assert e.set_pack(PACKS[0], None, None, None, "lead") is not None
+    e.save()
+    e2 = Engine(Store(tmp_path), now=T0)
+    assert e2.packs[PACKS[0]].profile_key == "nmc"
+    assert {p["key"] for p in e2.snapshot(T0)["profiles"]} == {"bmw_i3", "nmc", "lfp"}

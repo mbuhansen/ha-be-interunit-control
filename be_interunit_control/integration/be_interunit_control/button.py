@@ -31,5 +31,10 @@ class PackButton(PackEntity, ButtonEntity):
         super().__init__(pilot, action, pack)
         self.action = action
 
+    @property
+    def available(self) -> bool:
+        # a battery type that cannot be told to balance has no use for these buttons
+        return super().available and self.pack.get("can_balance", True) is not False
+
     async def async_press(self) -> None:
         await self.coordinator.post("/api/action", {"action": self.action, "pack": self.topic})

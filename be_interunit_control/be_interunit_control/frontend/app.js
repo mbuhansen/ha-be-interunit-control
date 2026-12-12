@@ -28,7 +28,7 @@ const T = {
     cmax: "Højeste celle", cmin: "Laveste celle", delta: "Delta", at_full: "Delta ved fuld (dagsværdi)",
     no_data: "Ingen data endnu.", frozen: "Pakken sover – værdierne er frosne og vises ikke.",
     save: "Gem", saved: "Gemt", emulators: "Emulatorer", name: "Navn", role: "Rolle", controller: "Controller",
-    topic: "MQTT-emne", status: "Status", r_pack: "Pakke", r_controller: "Controller", r_ignore: "Ignorér",
+    topic: "MQTT-emne", btype: "Batteritype", no_cmd: "kan ikke sættes til at balancere", status: "Status", r_pack: "Pakke", r_controller: "Controller", r_ignore: "Ignorér",
     g_need: "Balanceringsbehov", g_window: "Balanceringsvindue", g_rejoin: "Ind-kobling", g_energy: "Energitælling", g_sources: "Kilder i Home Assistant",
     time: "Tid", level: "Niveau", message: "Besked", pack: "Pakke", queue: "Kommandokø", disconnected: "Ingen forbindelse til add-on'en",
     mqtt_down: "MQTT afbrudt", live: "Live", confirm_start: "Start balancering af {0} i {1} timer?",
@@ -61,7 +61,7 @@ const T = {
     cmax: "Highest cell", cmin: "Lowest cell", delta: "Delta", at_full: "Delta at full (daily value)",
     no_data: "No data yet.", frozen: "The pack is asleep – its values are frozen and not shown.",
     save: "Save", saved: "Saved", emulators: "Emulators", name: "Name", role: "Role", controller: "Controller",
-    topic: "MQTT topic", status: "Status", r_pack: "Pack", r_controller: "Controller", r_ignore: "Ignore",
+    topic: "MQTT topic", btype: "Battery type", no_cmd: "cannot be told to balance", status: "Status", r_pack: "Pack", r_controller: "Controller", r_ignore: "Ignore",
     g_need: "Balancing need", g_window: "Balancing window", g_rejoin: "Rejoin", g_energy: "Energy counting", g_sources: "Home Assistant sources",
     time: "Time", level: "Level", message: "Message", pack: "Pack", queue: "Command queue", disconnected: "No connection to the add-on",
     mqtt_down: "MQTT disconnected", live: "Live", confirm_start: "Start balancing {0} for {1} hours?",
@@ -99,9 +99,7 @@ const SETTING_GROUPS = [
   ]],
   ["g_energy", [
     ["charge_efficiency", "", { da: "Ladevirkningsgrad", en: "Charge efficiency" }],
-    ["full_cell_v", "V", { da: "Fuld ved celle", en: "Full at cell" }],
     ["full_current_a", "A", { da: "Fuld under strøm", en: "Full below current" }],
-    ["empty_cell_v", "V", { da: "Tom ved celle", en: "Empty at cell" }],
   ]],
   ["g_sources", [
     ["predbat_rates_entity", "", { da: "Predbat priser", en: "Predbat rates" }],
@@ -235,7 +233,7 @@ function packCard(p) {
   const src = { learned: t("learned"), bms: t("bms"), soh: t("soh"), nominal: t("nominal") }[p.capacity_source] || p.capacity_source;
   const socW = Math.max(0, Math.min(100, p.soc || 0));
   return `<div class="card">
-    <div class="packhead"><h3>${esc(p.name)}</h3>${badge(STATUS_TONE[p.status] || "", t("st_" + p.status))}</div>
+    <div class="packhead"><div><h3>${esc(p.name)}</h3><span class="sub">${esc(p.profile_name || "")}</span></div>${badge(STATUS_TONE[p.status] || "", t("st_" + p.status))}</div>
     <div class="hero">${num(p.soc, 1)}<small>%</small></div>
     <div class="bar" role="img" aria-label="SoC ${num(p.soc, 0)} %"><span style="width:${socW}%"></span></div>
     ${p.sleeping ? `<p class="sub">${t("frozen")}</p>` : ""}
@@ -517,8 +515,9 @@ function pageBalancing(view) {
         <td class="num">${p.delta_at_full_mv != null ? num(p.delta_at_full_mv, 0) + " mV" : "–"}</td>
         <td class="num">${recHours(p.recommended_hours)}</td><td>${ago(p.last_balanced)}</td>
         <td><div class="actions" style="margin:0">
+          ${p.can_balance === false ? `<span class="sub">${esc(p.profile_name)}: ${t("no_cmd")}</span>` : `
           <button class="btn" data-act="start_balancing" data-pack="${esc(p.topic)}" ${ses ? "disabled" : ""}>${t("start_bal")}</button>
-          <button class="btn" data-act="stop_balancing" data-pack="${esc(p.topic)}">${t("stop_bal")}</button>
+          <button class="btn" data-act="stop_balancing" data-pack="${esc(p.topic)}">${t("stop_bal")}</button>`}
           <button class="btn" data-act="rejoin_assist" data-pack="${esc(p.topic)}">${t("rejoin")}</button></div></td></tr>`).join("")}
       </tbody></table></div>
     <div class="card"><h2>${t("history")}</h2>${sessionTable()}</div>`;
@@ -601,11 +600,12 @@ function pageSettings(view) {
   const controllers = emus.filter((e) => e.role === "controller");
   view.innerHTML = `${groups}
     <div class="card"><h2>${t("emulators")}</h2>
-      <table><thead><tr><th>${t("topic")}</th><th>${t("name")}</th><th>${t("role")}</th><th>${t("controller")}</th><th>${t("status")}</th><th></th></tr></thead><tbody>
+      <table><thead><tr><th>${t("topic")}</th><th>${t("name")}</th><th>${t("role")}</th><th>${t("controller")}</th><th>${t("btype")}</th><th>${t("status")}</th><th></th></tr></thead><tbody>
       ${emus.map((e) => `<tr data-topic="${esc(e.topic)}"><td>${esc(e.topic)}</td>
         <td><input type="text" name="name" value="${esc(e.name)}" maxlength="40"></td>
         <td><select name="role">${["pack", "controller", "ignore"].map((r) => `<option value="${r}" ${r === e.role ? "selected" : ""}>${t("r_" + r)}</option>`).join("")}</select></td>
         <td><select name="controller"><option value="">–</option>${controllers.map((c) => `<option value="${esc(c.topic)}" ${c.topic === e.controller ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></td>
+        <td>${e.role === "pack" ? `<select name="profile">${(S.profiles || []).map((pr) => `<option value="${esc(pr.key)}" ${pr.key === e.profile ? "selected" : ""}>${esc(pr.name)}</option>`).join("")}</select>` : "–"}</td>
         <td>${badge(e.online ? "good" : "critical", e.online ? t("st_online") : t("st_offline"))}</td>
         <td><button class="btn" data-save-emu>${t("save")}</button></td></tr>`).join("")}
       </tbody></table></div>`;
@@ -623,6 +623,7 @@ function pageSettings(view) {
       const tr = b.closest("tr");
       const res = await post("api/packs", {
         topic: tr.dataset.topic, name: $("[name=name]", tr).value, role: $("[name=role]", tr).value, controller: $("[name=controller]", tr).value,
+        ...($("[name=profile]", tr) ? { profile: $("[name=profile]", tr).value } : {}),
       });
       if (res) { toast(t("saved")); setTimeout(() => render(true), 500); }
     };

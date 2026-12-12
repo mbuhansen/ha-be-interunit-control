@@ -13,10 +13,26 @@ stored energy. It also shows when a pack needs balancing and picks a window for 
 ## First start
 
 1. Start the add-on and open **BE Interunit** in the sidebar.
-2. Under **Settings → Emulators**, check that each pack has the role *Pack* and the right name, and that the
-   controller has the role *Controller*.
+2. Under **Settings → Emulators**, check that each pack has the role *Pack*, the right name and the right battery
+   type, and that the controller has the role *Controller*.
 3. Restart Home Assistant once. **BE Interunit Control** then shows as discovered under Settings → Devices & services.
    Add it.
+
+## Battery types
+
+Each pack has a battery type (BMW i3 by default):
+
+| | BMW i3 | Generic NMC | Generic LFP |
+|---|---|---|---|
+| Nominal capacity | 22.04 kWh | the emulator's `total_capacity` | the emulator's `total_capacity` |
+| Full / empty at cell | 4.10 / 3.40 V | 4.10 / 3.40 V | 3.45 / 2.95 V |
+| Valid cell readings | 2.5–4.3 V | 2.5–4.3 V | 2.0–3.7 V |
+| Voltage-based SoC at rest | `bmwi3_soc_havrla` | – | – |
+| Can be told to balance | yes | no | no |
+| Sleeps while balancing | yes | no | no |
+
+A type that cannot be told to balance still shows its delta, need and capacity. It gets no window and no start or
+stop buttons. The watch and needed thresholds are the same for every type; for LFP they may need other values.
 
 ## Pages
 
