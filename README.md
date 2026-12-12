@@ -1,8 +1,9 @@
-# BMW i3 Battery Pilot
+# BE Interunit Control
 
-Home Assistant add-on that watches several BMW i3 battery packs run by
-[Battery-Emulator](https://github.com/dalathegreat/Battery-Emulator), using the data each
-emulator publishes over MQTT. It has its own web UI (a panel in Home Assistant's sidebar) and
+Home Assistant add-on that works with several battery packs, each run by its own
+[Battery-Emulator](https://github.com/dalathegreat/Battery-Emulator), plus the controller emulator that joins them. It
+uses the data each emulator publishes over MQTT. It was made for BMW i3 packs; other packs can be set to a
+generic NMC or LFP profile. It has its own web UI (a panel in Home Assistant's sidebar) and
 puts its main figures and buttons into Home Assistant as one device.
 
 Status: first version, not yet run live.
@@ -39,16 +40,16 @@ Status: first version, not yet run live.
 
 ## In Home Assistant
 
-The add-on copies the companion integration into `custom_components/bmw_i3_battery_control` and announces itself.
-After one restart of Home Assistant, "BMW i3 Battery Pilot" shows as discovered under Devices & services.
+The add-on copies the companion integration into `custom_components/be_interunit_control` and announces itself.
+After one restart of Home Assistant, "BE Interunit Control" shows as discovered under Devices & services.
 
 | Entity | What |
 |---|---|
-| `sensor.bmw_i3_battery_pilot_stored_energy` | kWh in the packs that are in: for Predbat's `soc_kw` |
-| `sensor.bmw_i3_battery_pilot_usable_capacity_online` | kWh capacity of the packs that are in: for Predbat's `soc_max` |
-| `sensor.bmw_i3_battery_pilot_capacity_missing` | capacity of the packs that are out |
-| `binary_sensor.bmw_i3_battery_pilot_pack_out` | a pack is out (attribute: which) |
-| `switch.bmw_i3_battery_pilot_auto_balancing` | let the pilot start balancings and the rejoin assist itself |
+| `sensor.be_interunit_control_stored_energy` | kWh in the packs that are in: for Predbat's `soc_kw` |
+| `sensor.be_interunit_control_usable_capacity_online` | kWh capacity of the packs that are in: for Predbat's `soc_max` |
+| `sensor.be_interunit_control_capacity_missing` | capacity of the packs that are out |
+| `binary_sensor.be_interunit_control_pack_out` | a pack is out (attribute: which) |
+| `switch.be_interunit_control_auto_balancing` | let the pilot start balancings and the rejoin assist itself |
 | per pack | usable capacity, delta near full, balancing need, status, voltage gap, start/stop balancing |
 
 Point Predbat at the new sensors only after comparing them with the inverter for a few days.
@@ -56,7 +57,7 @@ Point Predbat at the new sensors only after comparing them with the inverter for
 ## Install
 
 Add this repository under Settings → Add-ons → Add-on store → Repositories, install
-"BMW i3 Battery Pilot", start it, then restart Home Assistant once. It uses the Mosquitto broker add-on, or the broker set in the add-on's configuration.
+"BE Interunit Control", start it, then restart Home Assistant once. It uses the Mosquitto broker add-on, or the broker set in the add-on's configuration.
 
 Standalone Docker: see `docker/Dockerfile`.
 

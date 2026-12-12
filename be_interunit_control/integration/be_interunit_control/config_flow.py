@@ -13,7 +13,7 @@ from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 
 from . import DOMAIN
 
-TITLE = "BMW i3 Battery Pilot"
+TITLE = "BE Interunit Control"
 
 
 class PilotFlow(ConfigFlow, domain=DOMAIN):

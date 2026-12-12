@@ -1,6 +1,6 @@
 {
-  "domain": "bmw_i3_battery_control",
-  "name": "BMW i3 Battery Pilot",
+  "domain": "be_interunit_control",
+  "name": "BE Interunit Control",
   "codeowners": ["@mbuhansen"],
   "config_flow": true,
   "dependencies": [],

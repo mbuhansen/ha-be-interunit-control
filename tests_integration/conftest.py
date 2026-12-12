@@ -7,11 +7,11 @@ import pytest_socket
 import tempfile
 from pathlib import Path
 
-SOURCE = Path(__file__).parent.parent / "bmw_i3_pilot" / "integration" / "bmw_i3_battery_control"
-_root = Path(tempfile.mkdtemp(prefix="bmw_i3_ha_"))
+SOURCE = Path(__file__).parent.parent / "be_interunit_control" / "integration" / "be_interunit_control"
+_root = Path(tempfile.mkdtemp(prefix="be_ic_ha_"))
 (_root / "custom_components").mkdir()
 (_root / "custom_components" / "__init__.py").write_text("")
-shutil.copytree(SOURCE, _root / "custom_components" / "bmw_i3_battery_control")
+shutil.copytree(SOURCE, _root / "custom_components" / "be_interunit_control")
 sys.path.insert(0, str(_root))
 
 if sys.platform == "win32":
@@ -23,7 +23,7 @@ if sys.platform == "win32":
 
     aiohttp.connector.DefaultResolver = aiohttp.resolver.ThreadedResolver
 
-import custom_components.bmw_i3_battery_control  # noqa: E402,F401 - so the loader finds this custom_components
+import custom_components.be_interunit_control  # noqa: E402,F401 - so the loader finds this custom_components
 import pytest  # noqa: E402
 
 

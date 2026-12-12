@@ -1,6 +1,6 @@
-from bmw_i3_pilot.model import NOMINAL_WH, PackModel
-from bmw_i3_pilot.pack import Pack
-from bmw_i3_pilot.settings import Settings
+from be_interunit_control.model import NOMINAL_WH, PackModel
+from be_interunit_control.pack import Pack
+from be_interunit_control.settings import Settings
 
 from helpers import info
 

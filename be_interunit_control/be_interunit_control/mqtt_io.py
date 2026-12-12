@@ -32,7 +32,7 @@ class MqttLink:
                     port=self.settings["port"],
                     username=self.settings.get("username"),
                     password=self.settings.get("password"),
-                    identifier="bmw-i3-pilot",
+                    identifier="be-interunit-control",
                     keepalive=30,
                 ) as client:
                     self.client = client

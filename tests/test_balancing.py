@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
-from bmw_i3_pilot.balancing import Forecast, find_window, parse_series
-from bmw_i3_pilot.settings import Settings
+from be_interunit_control.balancing import Forecast, find_window, parse_series
+from be_interunit_control.settings import Settings
 
 TZ = timezone(timedelta(hours=1))
 NOW = datetime(2026, 12, 12, 22, 10, tzinfo=TZ)

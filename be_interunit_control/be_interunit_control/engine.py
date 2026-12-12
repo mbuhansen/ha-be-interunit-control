@@ -697,7 +697,7 @@ class Engine:
     async def flush_notes(self) -> None:
         while self._pending_notes and self.notifier:
             title, message = self._pending_notes.pop(0)
-            await self.notifier(f"BMW i3 Pilot: {title}", message)
+            await self.notifier(f"BE Interunit: {title}", message)
 
     # --- actions from the web UI and Home Assistant ------------------------------------------------------------
 

@@ -2,19 +2,19 @@
   "config": {
     "step": {
       "confirm": {
-        "title": "BMW i3 Battery Pilot",
-        "description": "BMW i3 Battery Pilot add-on'en er fundet. Skal dens værdier og knapper med i Home Assistant?"
+        "title": "BE Interunit Control",
+        "description": "BE Interunit Control add-on'en er fundet. Skal dens værdier og knapper med i Home Assistant?"
       },
       "user": {
-        "title": "BMW i3 Battery Pilot",
-        "description": "Adressen på BMW i3 Battery Pilot (selvstændig Docker).",
+        "title": "BE Interunit Control",
+        "description": "Adressen på BE Interunit Control (selvstændig Docker).",
         "data": {
           "url": "Adresse"
         }
       }
     },
     "error": {
-      "cannot_connect": "BMW i3 Battery Pilot svarer ikke på den adresse."
+      "cannot_connect": "BE Interunit Control svarer ikke på den adresse."
     },
     "abort": {
       "already_configured": "Er allerede sat op.",

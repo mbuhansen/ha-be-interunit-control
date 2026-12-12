@@ -1,4 +1,4 @@
-/* BMW i3 Battery Pilot web UI. Vanilla JS, relative paths so it works behind HA ingress. */
+/* BE Interunit Control web UI. Vanilla JS, relative paths so it works behind HA ingress. */
 "use strict";
 
 // ---------- language ----------------------------------------------------------------------------------------
@@ -70,7 +70,7 @@ const T = {
     sec: "s", ago: "{0} ago", never: "never", dir_charge: "charging", dir_discharge: "discharging",
   },
 };
-let lang = localStorage.getItem("i3pilot.lang") || ((navigator.language || "").startsWith("da") ? "da" : "en");
+let lang = localStorage.getItem("beic.lang") || ((navigator.language || "").startsWith("da") ? "da" : "en");
 const t = (key, ...args) => {
   let s = (T[lang] && T[lang][key]) ?? T.en[key] ?? key;
   args.forEach((a, i) => { s = s.replace(`{${i}}`, a); });
@@ -187,7 +187,7 @@ function renderConn() {
   const text = !wsOk ? t("disconnected") : S && !S.mqtt_connected ? t("mqtt_down") : t("live");
   el.innerHTML = `${badge(ok ? "good" : "critical", text)} <span>v${esc(S ? S.version : "")}</span>
     <button class="btn" id="langbtn" title="Language">${lang === "da" ? "EN" : "DA"}</button>`;
-  $("#langbtn").onclick = () => { lang = lang === "da" ? "en" : "da"; localStorage.setItem("i3pilot.lang", lang); document.documentElement.lang = lang; renderTabs(); renderConn(); render(true); };
+  $("#langbtn").onclick = () => { lang = lang === "da" ? "en" : "da"; localStorage.setItem("beic.lang", lang); document.documentElement.lang = lang; renderTabs(); renderConn(); render(true); };
 }
 
 const TABS = ["overview", "cells", "balancing", "settings", "log"];

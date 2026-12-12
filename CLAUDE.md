@@ -1,9 +1,9 @@
 # Project notes
 
 - A Home Assistant add-on (Docker, like Heat-pilot/Energy Pilot) with an ingress web UI:
-  `bmw_i3_pilot/` (config.yaml, Dockerfile), Python package `bmw_i3_pilot/bmw_i3_pilot/`.
-- A thin companion integration, domain `bmw_i3_battery_control`, in
-  `bmw_i3_pilot/integration/bmw_i3_battery_control/`. The add-on copies it into
+  `be_interunit_control/` (config.yaml, Dockerfile), Python package `be_interunit_control/be_interunit_control/`.
+- A thin companion integration, domain `be_interunit_control`, in
+  `be_interunit_control/integration/be_interunit_control/`. The add-on copies it into
   `/homeassistant/custom_components/` and announces it through Supervisor discovery (no HACS).
 - Data source: MQTT topics published by Battery-Emulator (one emulator per pack, 3 packs now, 6 later,
   plus one controller emulator).

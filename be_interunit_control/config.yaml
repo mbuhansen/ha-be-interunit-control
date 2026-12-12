@@ -1,7 +1,7 @@
-name: BMW i3 Battery Pilot
+name: BE Interunit Control
 version: "0.1.0"
-slug: bmw_i3_pilot
-description: Usable capacity, stored energy and balancing for BMW i3 packs run by Battery-Emulator.
+slug: be_interunit_control
+description: Usable capacity, stored energy, balancing and rejoin for several packs run by Battery-Emulator.
 url: https://github.com/mbuhansen/ha-bmw-i3-battery-control
 arch:
   - amd64
@@ -12,12 +12,12 @@ boot: auto
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:car-battery
-panel_title: BMW i3 Pilot
+panel_title: BE Interunit
 homeassistant_api: true
 services:
   - mqtt:want
 discovery:
-  - bmw_i3_battery_control
+  - be_interunit_control
 map:
   - homeassistant_config:rw
 options: {}

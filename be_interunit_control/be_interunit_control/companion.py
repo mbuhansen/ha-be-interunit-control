@@ -1,5 +1,5 @@
 """The companion integration: copied into Home Assistant's custom_components by the add-on and announced through
-Supervisor discovery, so after one restart "BMW i3 Battery Pilot" shows as found under Devices & services - with the
+Supervisor discovery, so after one restart "BE Interunit Control" shows as found under Devices & services - with the
 main figures and the buttons. No HACS: the add-on keeps it at its own version."""
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import socket
 from pathlib import Path
 
 _LOGGER = logging.getLogger(__name__)
-DOMAIN = "bmw_i3_battery_control"
+DOMAIN = "be_interunit_control"
 SOURCE = Path(__file__).parent.parent / "integration" / DOMAIN
 TARGET = Path("/homeassistant/custom_components") / DOMAIN
 

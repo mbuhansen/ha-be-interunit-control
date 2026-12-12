@@ -1,4 +1,4 @@
-"""BMW i3 Battery Pilot in Home Assistant: the add-on's main figures and buttons as one device (the add-on does the
+"""BE Interunit Control in Home Assistant: the add-on's main figures and buttons as one device (the add-on does the
 thinking; this only reads /api/state and posts /api/action)."""
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 _LOGGER = logging.getLogger(__name__)
-DOMAIN = "bmw_i3_battery_control"
+DOMAIN = "be_interunit_control"
 PLATFORMS = [Platform.BINARY_SENSOR, Platform.BUTTON, Platform.NUMBER, Platform.SENSOR, Platform.SWITCH]
 
 
@@ -33,14 +33,14 @@ class Pilot(DataUpdateCoordinator[dict[str, Any]]):
                 r.raise_for_status()
                 return await r.json()
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise UpdateFailed(f"BMW i3 Battery Pilot is not answering: {err}") from err
+            raise UpdateFailed(f"BE Interunit Control is not answering: {err}") from err
 
     async def post(self, path: str, body: dict[str, Any]) -> None:
         try:
             async with self.session.post(f"{self.url}{path}", json=body, timeout=aiohttp.ClientTimeout(total=15)) as r:
                 data = await r.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise HomeAssistantError(f"BMW i3 Battery Pilot is not answering: {err}") from err
+            raise HomeAssistantError(f"BE Interunit Control is not answering: {err}") from err
         if not data.get("ok"):
             raise HomeAssistantError(data.get("error") or "; ".join(data.get("errors") or []) or "refused")
         await self.async_request_refresh()

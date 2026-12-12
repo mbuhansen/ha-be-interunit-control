@@ -1,6 +1,6 @@
-# BMW i3 Battery Pilot
+# BE Interunit Control
 
-Watches BMW i3 packs run by Battery-Emulator over MQTT. It works out the usable capacity of each pack and counts the
+Watches several packs run by Battery-Emulator over MQTT (made for BMW i3; generic NMC and LFP profiles too). It works out the usable capacity of each pack and counts the
 stored energy. It also shows when a pack needs balancing and picks a window for it.
 
 ## Before you start
@@ -12,10 +12,10 @@ stored energy. It also shows when a pack needs balancing and picks a window for 
 
 ## First start
 
-1. Start the add-on and open **BMW i3 Pilot** in the sidebar.
+1. Start the add-on and open **BE Interunit** in the sidebar.
 2. Under **Settings → Emulators**, check that each pack has the role *Pack* and the right name, and that the
    controller has the role *Controller*.
-3. Restart Home Assistant once. **BMW i3 Battery Pilot** then shows as discovered under Settings → Devices & services.
+3. Restart Home Assistant once. **BE Interunit Control** then shows as discovered under Settings → Devices & services.
    Add it.
 
 ## Pages
@@ -59,5 +59,5 @@ It is off by default. When off, the pilot only shows the plan and logs "would st
 ## Predbat
 
 When the stored energy has matched the inverter for a few days, point Predbat's `soc_kw` at
-`sensor.bmw_i3_battery_pilot_stored_energy`. You can also point `soc_max` at
-`sensor.bmw_i3_battery_pilot_usable_capacity_online`.
+`sensor.be_interunit_control_stored_energy`. You can also point `soc_max` at
+`sensor.be_interunit_control_usable_capacity_online`.

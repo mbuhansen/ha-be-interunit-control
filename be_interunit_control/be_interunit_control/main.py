@@ -17,7 +17,7 @@ from .mqtt_io import MqttLink
 from .store import Store
 from .web import make_app
 
-_LOGGER = logging.getLogger("bmw_i3_pilot")
+_LOGGER = logging.getLogger("be_interunit_control")
 TICK_S = 5.0
 
 
@@ -33,7 +33,7 @@ async def _loop(engine: Engine) -> None:
 
 async def main() -> None:
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    _LOGGER.info("BMW i3 Battery Pilot %s starting", VERSION)
+    _LOGGER.info("BE Interunit Control %s starting", VERSION)
     store = Store(os.environ.get("DATA_DIR", "/data"))
     engine = Engine(store)
 

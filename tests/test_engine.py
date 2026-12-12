@@ -1,9 +1,9 @@
 import asyncio
 from datetime import datetime, timedelta
 
-from bmw_i3_pilot.balancing import Forecast
-from bmw_i3_pilot.engine import Engine
-from bmw_i3_pilot.store import Store
+from be_interunit_control.balancing import Forecast
+from be_interunit_control.engine import Engine
+from be_interunit_control.store import Store
 
 from helpers import info, raw
 
@@ -209,8 +209,8 @@ def test_stale_start_balancing_is_not_sent(tmp_path):
 
 
 def test_need_ignores_measurements_before_the_last_balancing(tmp_path):
-    from bmw_i3_pilot.model import PackModel
-    from bmw_i3_pilot.settings import Settings
+    from be_interunit_control.model import PackModel
+    from be_interunit_control.settings import Settings
 
     m = PackModel()
     m.delta_daily = [{"date": "a", "mv": 16, "t": T0}, {"date": "b", "mv": 17, "t": T0 + 86400}, {"date": "c", "mv": 4, "t": T0 + 3 * 86400}]
@@ -219,14 +219,14 @@ def test_need_ignores_measurements_before_the_last_balancing(tmp_path):
 
 
 def test_one_bad_stored_setting_keeps_the_others():
-    from bmw_i3_pilot.settings import Settings
+    from be_interunit_control.settings import Settings
 
     s = Settings.from_dict({"auto_balancing": True, "predbat_soc_entity": "sensor.x", "balancing_hours": 10})
     assert s.auto_balancing is True and s.predbat_soc_entity == "sensor.x" and s.balancing_hours == 12.0
 
 
 def test_naive_forecast_times_are_local():
-    from bmw_i3_pilot.balancing import parse_series
+    from be_interunit_control.balancing import parse_series
 
     out = parse_series({"2026-12-12T10:00:00": 1.0, "2026-12-12T10:30:00+01:00": 2.0})
     assert all(t.tzinfo is not None for t, _ in out)
@@ -243,7 +243,7 @@ def test_controller_seen_first_as_a_pack_is_corrected(tmp_path):
 
 
 def test_watch_above_the_default_needed_survives_a_restart():
-    from bmw_i3_pilot.settings import Settings
+    from be_interunit_control.settings import Settings
 
     s = Settings.from_dict({"watch_mv": 20, "needed_mv": 30})
     assert (s.watch_mv, s.needed_mv) == (20, 30)
@@ -262,7 +262,7 @@ def test_stop_before_sleep_ends_quietly(tmp_path):
 
 
 def test_negative_prices_threshold():
-    from bmw_i3_pilot.balancing import Forecast, price_threshold
+    from be_interunit_control.balancing import Forecast, price_threshold
 
     base = datetime(2026, 12, 12, 0, 0).astimezone()
     f = Forecast([(base + timedelta(minutes=30 * i), -5.0) for i in range(48)], [], None)

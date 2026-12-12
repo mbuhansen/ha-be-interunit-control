@@ -1,4 +1,4 @@
-"""The devices: "BMW i3 Battery Pilot" for the system, and one device per pack under it."""
+"""The devices: "BE Interunit Control" for the system, and one device per pack under it."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from . import DOMAIN, Pilot
 
 SYSTEM_DEVICE = DeviceInfo(
     identifiers={(DOMAIN, "pilot")},
-    name="BMW i3 Battery Pilot",
-    manufacturer="BMW i3 Battery Pilot",
+    name="BE Interunit Control",
+    manufacturer="BE Interunit Control",
     entry_type=DeviceEntryType.SERVICE,
 )
 

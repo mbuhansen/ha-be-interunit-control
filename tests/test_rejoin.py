@@ -1,5 +1,5 @@
-from bmw_i3_pilot.rejoin import PackView, Rejoin
-from bmw_i3_pilot.settings import Settings
+from be_interunit_control.rejoin import PackView, Rejoin
+from be_interunit_control.settings import Settings
 
 T0 = 1_800_000_000.0
 CTRL = "battery-emulator-d288"

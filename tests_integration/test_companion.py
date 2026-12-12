@@ -1,7 +1,7 @@
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-URL = "http://local-bmw-i3-pilot:8099"
+URL = "http://local-be-interunit-control:8099"
 
 
 def state(packs=3, plan=True):
@@ -26,16 +26,16 @@ async def test_entities_and_buttons(hass: HomeAssistant, aioclient_mock):
     aioclient_mock.get(f"{URL}/api/state", json=state())
     aioclient_mock.post(f"{URL}/api/action", json={"ok": True, "error": None})
     aioclient_mock.post(f"{URL}/api/settings", json={"ok": True, "errors": []})
-    entry = MockConfigEntry(domain="bmw_i3_battery_control", data={"url": URL}, unique_id="bmw_i3_battery_control")
+    entry = MockConfigEntry(domain="be_interunit_control", data={"url": URL}, unique_id="be_interunit_control")
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     states = {s.entity_id: s for s in hass.states.async_all()}
     print(sorted(states))
-    assert states["sensor.bmw_i3_battery_pilot_stored_energy"].state == "32.5"
-    assert states["sensor.bmw_i3_battery_pilot_usable_capacity_online"].state == "46.4"
-    assert states["binary_sensor.bmw_i3_battery_pilot_pack_out"].state == "off"
-    assert states["switch.bmw_i3_battery_pilot_auto_balancing"].state == "off"
+    assert states["sensor.be_interunit_control_stored_energy"].state == "32.5"
+    assert states["sensor.be_interunit_control_usable_capacity_online"].state == "46.4"
+    assert states["binary_sensor.be_interunit_control_pack_out"].state == "off"
+    assert states["switch.be_interunit_control_auto_balancing"].state == "off"
     assert states["sensor.battery_1_usable_capacity"].state == "15.1"
     assert states["sensor.battery_2_balancing_need"].state == "watch"
     assert states["binary_sensor.battery_2_balancing_recommended"].state == "on"
@@ -44,14 +44,14 @@ async def test_entities_and_buttons(hass: HomeAssistant, aioclient_mock):
     await hass.services.async_call("button", "press", {"entity_id": "button.battery_1_start_balancing"}, blocking=True)
     assert any(c[0] == "POST" and str(c[1]).endswith("/api/action") and c[2] == {"action": "start_balancing", "pack": "battery-emulator-1"}
                for c in aioclient_mock.mock_calls)
-    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.bmw_i3_battery_pilot_auto_balancing"}, blocking=True)
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.be_interunit_control_auto_balancing"}, blocking=True)
     assert any(str(c[1]).endswith("/api/settings") and c[2] == {"auto_balancing": True} for c in aioclient_mock.mock_calls)
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
 async def test_a_new_pack_gets_its_entities(hass: HomeAssistant, aioclient_mock):
     aioclient_mock.get(f"{URL}/api/state", json=state(packs=3))
-    entry = MockConfigEntry(domain="bmw_i3_battery_control", data={"url": URL}, unique_id="bmw_i3_battery_control")
+    entry = MockConfigEntry(domain="be_interunit_control", data={"url": URL}, unique_id="be_interunit_control")
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -69,7 +69,7 @@ async def test_refused_action_raises(hass: HomeAssistant, aioclient_mock):
 
     aioclient_mock.get(f"{URL}/api/state", json=state())
     aioclient_mock.post(f"{URL}/api/action", status=409, json={"ok": False, "error": "another balancing is running"})
-    entry = MockConfigEntry(domain="bmw_i3_battery_control", data={"url": URL}, unique_id="bmw_i3_battery_control")
+    entry = MockConfigEntry(domain="be_interunit_control", data={"url": URL}, unique_id="be_interunit_control")
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
@@ -83,9 +83,9 @@ async def test_discovery_flow(hass: HomeAssistant, aioclient_mock):
 
     aioclient_mock.get(f"{URL}/api/state", json=state())
     result = await hass.config_entries.flow.async_init(
-        "bmw_i3_battery_control",
+        "be_interunit_control",
         context={"source": SOURCE_HASSIO},
-        data=HassioServiceInfo(config={"host": "local-bmw-i3-pilot", "port": 8099}, name="BMW i3 Battery Pilot", slug="local_bmw_i3_pilot", uuid="x"),
+        data=HassioServiceInfo(config={"host": "local-be-interunit-control", "port": 8099}, name="BE Interunit Control", slug="local_be_interunit_control", uuid="x"),
     )
     assert result["type"] == "form" and result["step_id"] == "confirm"
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
