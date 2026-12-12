@@ -586,9 +586,8 @@ class Engine:
         controller = self.controller_of()
         ctrl_topic = controller.topic if controller else None
         if self.rejoin.active:
-            ctrl_power = controller.power if controller and controller.online(now) else None
             ctrl_online = bool(controller and controller.online(now))
-            messages, cmds = self.rejoin.step(views, ctrl_topic, ctrl_power, now, self.settings, ctrl_online)
+            messages, cmds = self.rejoin.step(views, ctrl_topic, now, ctrl_online)
             for m in messages:
                 self.log(m, None, "warning" if "stopped" in m or "gave up" in m or "did not" in m else "info", now)
             for c in cmds:
@@ -616,11 +615,15 @@ class Engine:
         if not self.mqtt_connected():
             return "MQTT is not connected"
         controller = self.controller_of(self.packs.get(topic))
-        error = self.rejoin.start(
-            topic, self._views(now), controller.topic if controller else None, bool(controller and controller.online(now)), now
+        online = bool(controller and controller.online(now))
+        error, cmds = self.rejoin.start(
+            self._views(now), controller.topic if controller else None, online, controller.power if online else None, now
         )
         if error is None:
-            self.log("rejoin assist started", self.packs[topic].name, "info", now)
+            main = self.packs.get(self.rejoin.pack or "")
+            self.log("rejoin assist: making the highest pack the main pack", main.name if main else None, "info", now)
+            for c in cmds:
+                self._queue(c, now)
             self.dirty = self.urgent = True
         return error
 
@@ -673,7 +676,8 @@ class Engine:
                 continue
             if pending or not pack.online(now) or pack.sleeping:
                 continue
-            done = not pack.paused if pack.role == "controller" else abs(pack.current or 0.0) >= PACK_IDLE_A
+            # A pack let in again may wait a long time, without current, for the controller's pre-join
+            done = not pack.paused or (pack.role == "pack" and abs(pack.current or 0.0) >= PACK_IDLE_A)
             if done:
                 del self.held[topic]
                 self.dirty = True

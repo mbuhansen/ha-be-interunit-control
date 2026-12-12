@@ -132,6 +132,7 @@ def test_waiting_pack_detected_and_auto_rejoin_only_when_auto_is_on(tmp_path):
     drain(e, t + 5)
     assert (CTRL, "PAUSE", "PRESS") in sent.commands()
     assert (PACKS[1], "STOP", "PRESS") in sent.commands()
+    assert e.rejoin.pack == PACKS[0]  # the highest pack becomes the main pack
 
 
 def test_auto_off_never_starts_a_balancing(tmp_path):
@@ -166,11 +167,11 @@ def test_state_survives_a_restart(tmp_path):
 
 def test_restart_during_rejoin_lets_everything_in(tmp_path):
     e, sent = setup(tmp_path, voltages=(400.0, 385.0, 385.0), currents=(0.0, -10.0, -10.0))
+    feed(e, T0, voltages=(400.0, 385.0, 385.0), currents=(0.0, -10.0, -10.0), ctrl_power=-3000)
     assert e.start_rejoin(PACKS[0], T0) is None
-    feed(e, T0 + 5, voltages=(400.0, 385.0, 385.0), currents=(0.0, -10.0, -10.0), ctrl_power=-3000)
     run(e, T0 + 5)
     run(e, T0 + 9)  # PAUSE controller went out, the STOPs are still queued
-    assert e.rejoin.phase == "wait_gap"
+    assert e.rejoin.phase == "wait_main"
     e2 = Engine(Store(tmp_path), now=T0 + 20)
     assert not e2.rejoin.active
     queued = [(c.topic, c.command) for c in e2.queue]
@@ -180,12 +181,12 @@ def test_restart_during_rejoin_lets_everything_in(tmp_path):
 
 def test_pack_left_open_after_a_lost_resume_gets_it_again(tmp_path):
     e, sent = setup(tmp_path, currents=(-5.0, -5.0, -5.0))
-    e.held[PACKS[1]] = {"at": T0, "tries": 0}  # RESUME went out, but the pack never closed
-    feed(e, T0 + 1000, currents=(-5.0, 0.0, -5.0))
+    e.held[PACKS[1]] = {"at": T0, "tries": 0}  # RESUME went out, but the pack still reports PAUSED
+    feed(e, T0 + 1000, currents=(-5.0, 0.0, -5.0), **{PACKS[1]: {"pause": "PAUSED"}})
     run(e, T0 + 1000)
     run(e, T0 + 1004)
     assert (PACKS[1], "RESUME", "PRESS") in sent.commands()
-    feed(e, T0 + 1100, currents=(-5.0, -5.0, -5.0))
+    feed(e, T0 + 1100, currents=(-5.0, 0.0, -5.0))  # running again: waiting for the pre-join without current is fine
     run(e, T0 + 1100)
     assert PACKS[1] not in e.held
 

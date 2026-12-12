@@ -68,7 +68,8 @@ It is off by default. When off, the pilot only shows the plan and logs "would st
 - It starts a balancing when the window opens and the pack is at least 95 % full.
 - It stops the balancing after the set hours (12 by default).
 - It stops early when the hour is expensive and the stored energy is down to the reserve.
-- After 10 minutes of a pack waiting to reconnect, it runs the rejoin assist.
+- After 10 minutes of a pack waiting to reconnect, it runs the rejoin assist (only while the system discharges): the
+  pack with the highest voltage is made the main pack, and the controller lets the others in with its pre-join.
 
 **Abort all** stops a balancing and the rejoin assist, and lets every pack in again (RESUME).
 

@@ -21,9 +21,6 @@ class Settings:
     price_margin: float = 0.10  # an hour is expensive above median * (1 + margin)
     energy_margin: float = 0.20  # the other packs must cover the expected discharge + this
     reserve_pct: float = 5.0  # energy the inverter never takes (its minimum SoC)
-    # Rejoin assist
-    rejoin_gap_v: float = 1.2  # the emulator lets a pack join within 1.5 V; a little margin
-    rejoin_timeout_h: float = 6.0
     # Energy counting
     charge_efficiency: float = 0.96  # share of the charged DC energy that can be taken out again
     full_current_a: float = 3.0
@@ -101,8 +98,6 @@ LIMITS: dict[str, tuple[float, float]] = {
     "price_margin": (0, 1),
     "energy_margin": (0, 2),
     "reserve_pct": (0, 50),
-    "rejoin_gap_v": (0.3, 1.5),
-    "rejoin_timeout_h": (1, 24),
     "charge_efficiency": (0.8, 1.0),
     "full_current_a": (0.5, 20),
 }

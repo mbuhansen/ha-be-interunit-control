@@ -32,7 +32,7 @@ const T = {
     g_need: "Balanceringsbehov", g_window: "Balanceringsvindue", g_rejoin: "Ind-kobling", g_energy: "Energitælling", g_sources: "Kilder i Home Assistant",
     time: "Tid", level: "Niveau", message: "Besked", pack: "Pakke", queue: "Kommandokø", disconnected: "Ingen forbindelse til add-on'en",
     mqtt_down: "MQTT afbrudt", live: "Live", confirm_start: "Start balancering af {0} i {1} timer?",
-    confirm_abort: "Stop balancering/ind-kobling og slip alle pakker fri (RESUME)?", confirm_rejoin: "Start hjælp til ind-kobling?",
+    confirm_abort: "Stop balancering/ind-kobling og slip alle pakker fri (RESUME)?", confirm_rejoin: "Gør pakken med højeste spænding til hovedpakke? Controlleren pauses kort, alle kontaktorer åbnes, den højeste lukkes ind først, derefter de andre.",
     controller_info: "Controller", forecast_err: "Predbat-prognose: {0}", range: "Periode", h6: "6 t", h24: "24 t", h48: "48 t",
     sec: "sek", ago: "{0} siden", never: "aldrig", dir_charge: "opladning", dir_discharge: "afladning",
   },
@@ -65,7 +65,7 @@ const T = {
     g_need: "Balancing need", g_window: "Balancing window", g_rejoin: "Rejoin", g_energy: "Energy counting", g_sources: "Home Assistant sources",
     time: "Time", level: "Level", message: "Message", pack: "Pack", queue: "Command queue", disconnected: "No connection to the add-on",
     mqtt_down: "MQTT disconnected", live: "Live", confirm_start: "Start balancing {0} for {1} hours?",
-    confirm_abort: "Stop balancing/rejoin and let every pack in again (RESUME)?", confirm_rejoin: "Start rejoin assist?",
+    confirm_abort: "Stop balancing/rejoin and let every pack in again (RESUME)?", confirm_rejoin: "Make the pack with the highest voltage the main pack? The controller is paused briefly, every contactor opens, the highest closes first, then the others.",
     controller_info: "Controller", forecast_err: "Predbat forecast: {0}", range: "Range", h6: "6 h", h24: "24 h", h48: "48 h",
     sec: "s", ago: "{0} ago", never: "never", dir_charge: "charging", dir_discharge: "discharging",
   },
@@ -92,10 +92,6 @@ const SETTING_GROUPS = [
     ["price_margin", "", { da: "Dyr over median × (1 + margin)", en: "Expensive above median × (1 + margin)" }],
     ["energy_margin", "", { da: "Energimargin for de andre pakker", en: "Energy margin for the other packs" }],
     ["reserve_pct", "%", { da: "Inverterens reserve", en: "Inverter reserve" }],
-  ]],
-  ["g_rejoin", [
-    ["rejoin_gap_v", "V", { da: "Slip ind ved spændingsforskel", en: "Let in at voltage gap" }],
-    ["rejoin_timeout_h", { da: "t", en: "h" }, { da: "Giv op efter", en: "Give up after" }],
   ]],
   ["g_energy", [
     ["charge_efficiency", "", { da: "Ladevirkningsgrad", en: "Charge efficiency" }],
@@ -518,8 +514,7 @@ function pageBalancing(view) {
         <td><div class="actions" style="margin:0">
           ${p.can_balance === false ? `<span class="sub">${esc(p.profile_name)}: ${t("no_cmd")}</span>` : `
           <button class="btn" data-act="start_balancing" data-pack="${esc(p.topic)}" ${ses ? "disabled" : ""}>${t("start_bal")}</button>
-          <button class="btn" data-act="stop_balancing" data-pack="${esc(p.topic)}">${t("stop_bal")}</button>`}
-          <button class="btn" data-act="rejoin_assist" data-pack="${esc(p.topic)}">${t("rejoin")}</button></div></td></tr>`).join("")}
+          <button class="btn" data-act="stop_balancing" data-pack="${esc(p.topic)}">${t("stop_bal")}</button>`}</div></td></tr>`).join("")}
       </tbody></table></div>
     <div class="card"><h2>${t("history")}</h2>${sessionTable()}</div>`;
   bindActions(view);

@@ -34,10 +34,12 @@ Status: first version, not yet run live.
 - **Balancing window**: at least 12 hours (12–24) in which the other packs cover everything Predbat expects to take
   out, with 20 % margin. Windows with fewer expensive half hours (above the 24-hour median + 10 %) and ending before an
   evening discharge are preferred. The pack must be at 95 % or more. Only one pack balances at a time.
-- **Rejoin assist**: after a balancing a pack stands high, and the emulator only lets it in within 1.5 V of the others.
-  Discharging, the others are opened (STOP) so the high pack discharges alone; charging, the high pack is opened and the
-  others charge up. At a small gap everything is let in again. Timeout (6 h), a change of direction, a fault or abort
-  always ends with every pack RESUMEd.
+- **Rejoin assist**: the controller emulator joins packs itself (from a 1.8 V gap it runs a pre-join and discharges the
+  highest pack down to 0.5 V), but it cannot change which pack is the main pack. The assist does that, and only while
+  the system discharges: it pauses the controller, opens every contactor (STOP), closes the highest pack first and
+  resumes the controller. Once that pack carries current the others are let in (RESUME) and wait for the controller.
+  If the highest pack is not in within 10 minutes, or a pack faults or goes away, every pack and the controller are
+  RESUMEd.
 - **Auto balancing is off by default.** Then the pilot only shows its plan and logs what it would do.
 
 ## In Home Assistant

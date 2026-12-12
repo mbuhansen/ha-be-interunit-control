@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- New rejoin assist: the controller now joins packs itself with its pre-join, so the assist only makes the pack with
+  the highest voltage the main pack (controller PAUSE, every contactor open, the highest closed first, controller
+  RESUME, then the others RESUMEd). Only while discharging; not in within 10 minutes means everything is RESUMEd.
+- The settings "let in at voltage gap" and "give up after" are gone. A pack let in again counts as released once it
+  no longer reports paused, since it may wait a long time for the pre-join.
+
 ## 0.2.1
 
 - The pack devices are put under the system device by id; Home Assistant had warned that `via_device` stops working
