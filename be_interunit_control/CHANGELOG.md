@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+
+- Overview: the controller check is now its own remaining energy (`remaining_capacity_real`, the sum of the
+  packs' BMS figures) and the difference to the count, instead of its scaled SoC times the capacity, which meant
+  nothing as energy.
+
 ## 0.8.0
 
 - Settings → Energy counting: "Calibrate stored energy to the BMS" sets the counted energy of every pack that is

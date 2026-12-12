@@ -371,6 +371,7 @@ class Engine:
             else:
                 out.append(pack.name)
         controller = self.controller_of()
+        ctrl_wh = controller.remaining_wh if controller is not None and controller.online(now) else None
         share = 1.0 - self.settings.inverter_min_soc / 100.0
         reserve = online_kwh * self.settings.inverter_min_soc / 100.0
         return {
@@ -385,12 +386,11 @@ class Engine:
             # What can be taken out above the inverter's minimum
             "usable_online_kwh": round(online_kwh * share, 2),
             "stored_usable_kwh": round(max(0.0, stored_kwh - reserve), 2),
-            # The check against the BMS: its SoC times the capacity, and what the controller's SoC (the inverter's) says
+            # The check against the BMS: its SoC times the capacity, and the controller's own remaining energy
             "bms_kwh": round(bms_kwh, 2) if bms_complete and online_kwh else None,
             "bms_diff_kwh": round(stored_kwh - bms_kwh, 2) if bms_complete and online_kwh else None,
-            "controller_kwh": round(online_kwh * controller.get("SOC") / 100.0, 2)
-            if controller and controller.get("SOC") is not None and online_kwh
-            else None,
+            "controller_kwh": round(ctrl_wh / 1000.0, 2) if ctrl_wh is not None else None,
+            "controller_diff_kwh": round(stored_kwh - ctrl_wh / 1000.0, 2) if ctrl_wh is not None else None,
             "packs_power_w": round(sum((p.power or 0.0) for p in packs if self.status(p, now) == "online"), 1),
             "inverter_power_w": self.inverter.get("power_w"),
             "inverter_min_soc": self.min_soc(),

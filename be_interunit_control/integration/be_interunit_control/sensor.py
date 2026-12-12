@@ -59,7 +59,7 @@ SYSTEM = [
     Spec("usable_capacity_online", lambda d: (d.get("system") or {}).get("capacity_online_kwh"), **KWH,
          attrs=lambda d: {k: (d.get("system") or {}).get(k) for k in ("usable_online_kwh", "reserve_kwh")}),
     Spec("bms_difference", lambda d: (d.get("system") or {}).get("bms_diff_kwh"), **DIFF,
-         attrs=lambda d: {k: (d.get("system") or {}).get(k) for k in ("bms_kwh", "controller_kwh")}),
+         attrs=lambda d: {k: (d.get("system") or {}).get(k) for k in ("bms_kwh", "controller_kwh", "controller_diff_kwh")}),
     Spec("usable_capacity_total", lambda d: (d.get("system") or {}).get("capacity_total_kwh"), **KWH),
     Spec("capacity_missing", lambda d: (d.get("system") or {}).get("capacity_missing_kwh"), **KWH,
          attrs=lambda d: {"packs_out": (d.get("system") or {}).get("packs_out") or []}),
