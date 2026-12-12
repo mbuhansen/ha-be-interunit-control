@@ -194,18 +194,16 @@ class PackModel:
 
         if self.swing is not None and (self.last_t is None or now - self.last_t > MAX_GAP_S):
             self.swing["broken"] = True  # energy went uncounted: no capacity from this swing
-        # Integrate the pack's own DC power (trapezoid), charged energy counted with its efficiency
+        # Integrate the pack's own DC power (trapezoid), 1:1: the charge and discharge losses are Predbat's
         if self.last_t is not None and self.last_p is not None and 0 < now - self.last_t <= MAX_GAP_S:
             dwh = (self.last_p + power) / 2.0 * (now - self.last_t) / 3600.0
             if dwh > 0:
                 self.charged_wh += dwh
-                stored = dwh * settings.charge_efficiency
             else:
                 self.discharged_wh += -dwh
-                stored = dwh
-            self.energy_wh += stored
+            self.energy_wh += dwh
             if self.swing is not None:
-                self.swing["net_wh"] += stored
+                self.swing["net_wh"] += dwh
         self.last_t, self.last_p = now, power
         self.energy_wh = max(0.0, min(self.energy_wh, cap * 1.05))
 
@@ -222,29 +220,33 @@ class PackModel:
         return events
 
     def _anchors(self, pack: Pack, now: float, settings: Settings, cap: float, soc: float, current: float) -> list[str]:
+        # Full and the minimum are set by the engine when the inverter stops there. The cells only as a safety net:
+        # below what the inverter should ever take, the pack is at its minimum whatever is counted.
+        if (pack.cell_min_v or 9.0) <= pack.profile.empty_cell_v and self.anchor != "empty":
+            return self.set_empty(pack, now, settings, settings.inverter_min_soc)
+        return []
+
+    def set_full(self, pack: Pack, now: float, settings: Settings, max_soc: float = 100.0) -> list[str]:
+        """The inverter stopped at its maximum SoC: the usable capacity, or its share when the maximum is set lower.
+        All packs follow the same voltage, so every pack that is in counts as full."""
         events: list[str] = []
-        cell_max = pack.cell_max_v or 0.0
-        cell_min = pack.cell_min_v or 9.0
-        # Full from the cells alone: a drifting SoC must not keep the anchor away
-        full = cell_max >= pack.profile.full_cell_v and abs(current) < settings.full_current_a
-        if full:
-            remaining = pack.remaining_wh
-            if remaining and soc > 0:
-                self._add_reading(remaining / (soc / 100.0), now, "full", self.nominal_wh(pack))
-            sw = self.swing
-            if sw and sw.get("from") == "empty" and sw.get("ok") and not sw.get("broken"):
-                sw["ok"] = False
-                if self._learn(sw["net_wh"], now, self.nominal_wh(pack)):
-                    events.append(f"capacity counted from the inverter's minimum to full: {sw['net_wh'] / 1000:.2f} kWh")
-            if self.anchor != "full":
-                events.append("full: energy set to the capacity")
-            cap = self.usable_wh(pack, now, settings.inverter_min_soc)
-            self.energy_wh = cap
-            self.anchor, self.anchor_at = "full", now
-            self.swing = {"from": "full", "net_wh": 0.0, "t": now, "broken": False, "ok": True}
-        elif cell_min <= pack.profile.empty_cell_v:
-            # Below what the inverter should ever take: empty whatever the inverter's minimum is
-            events += self.set_empty(pack, now, settings, settings.inverter_min_soc)
+        base = settings.inverter_min_soc
+        at_top = max_soc >= 99.5
+        remaining, soc = pack.remaining_wh, pack.soc
+        if at_top and remaining and soc:
+            self._add_reading(remaining / (soc / 100.0), now, "full", self.nominal_wh(pack))
+        sw = self.swing
+        if sw and sw.get("from") == "empty" and sw.get("ok") and not sw.get("broken") and at_top:
+            sw["ok"] = False
+            if self._learn(sw["net_wh"], now, self.nominal_wh(pack)):
+                events.append(f"capacity counted from the inverter's minimum to full: {sw['net_wh'] / 1000:.2f} kWh")
+        cap = self.usable_wh(pack, now, base)
+        if self.anchor != "full":
+            events.append("inverter's maximum: energy set to the capacity" if at_top else f"inverter's maximum at {max_soc:.0f} %: energy set from it")
+        self.energy_wh = cap * max(0.0, min(max_soc, 100.0) - base) / (100.0 - base)
+        self.anchor, self.anchor_at = "full", now
+        if not (sw and sw.get("from") == "full" and not sw.get("broken")):
+            self.swing = {"from": "full", "net_wh": 0.0, "t": now, "broken": False, "ok": at_top}
         return events
 
     def set_empty(self, pack: Pack, now: float, settings: Settings, min_soc: float) -> list[str]:

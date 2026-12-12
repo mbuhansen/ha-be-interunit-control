@@ -22,16 +22,21 @@ Status: first version, not yet run live.
 - **Packs** are found on MQTT (`<emulator>/info`, `<emulator>/status`). An emulator reporting more than
   30 kWh, or publishing `/info_multi`, is taken as the controller; the role and name of each emulator can be
   changed in the web UI. Any number of packs works.
-- **Usable capacity** per pack is counted between two fixed points: full (cell max ≥ 4.10 V at low current) and the
-  inverter's minimum SoC (0 kWh). The net energy between them (out minus in × charge efficiency) is the capacity, with
-  any number of charges and pauses between, over days if need be. The highest counted value of the last 180 days that
-  a second one confirms (within 3 %) is held, else the latest one. Until the first count the BMS estimate (remaining /
-  SoC) is shown as preliminary. A gap in the data over 10 minutes, or a raised minimum, gives no count.
-- **Stored energy**: each pack's own DC power is integrated (charged energy × charge efficiency), from 0 kWh at the
-  inverter's minimum SoC. It is set to the capacity when the pack is full and to 0 when the inverter has stopped at its
-  minimum (the controller's SoC, the one the inverter sees, at the minimum and its power under 150 W for 2 minutes).
-  When the inverter raises its minimum in the cold, the stop counts as that share of the capacity above 0. The pack's
-  SoC is used only once, as a first guess before the first fixed point. Only packs that are in count.
+- **Fixed points**: the inverter's own stops. At its maximum SoC (100 %) or minimum SoC (5 %): the controller's SoC
+  (the one the inverter sees) at the limit and its power under 150 W for 2 minutes. The packs follow the same
+  voltage, so every pack that is in is set to full or to the minimum then. The cell voltages are no sign of full
+  (they reach about 4.09 V on a charge to 90 % too) and only act as a safety net at the bottom.
+- **Usable capacity** per pack is learned from the energy that actually went into or out of it between the two fixed
+  points, either way, with any number of charges and pauses between, over days if need be. The highest counted value
+  of the last 180 days that a second one confirms (within 3 %) is held, else the latest one. Until the first count
+  the BMS estimate is shown as preliminary. A gap in the data over 10 minutes, or a limit set away from 5/100 %, gives
+  no count.
+- **Stored energy**: each pack's own DC power is integrated 1:1 (the charge and discharge losses are Predbat's, so
+  they are not counted twice). Between the fixed points nothing else moves it, so a jump in the BMS's SoC never
+  reaches Predbat. The pack's SoC is used once, as a first guess before the first fixed point.
+- **Check against the BMS**: next to each figure, the BMS's own (its SoC times the capacity) and the difference, per
+  pack and for the system (`sensor.be_interunit_control_bms_difference`), so it can be followed over time how far
+  apart they are.
 - **Predbat's scale**: Predbat counts its battery from 0 to `soc_max` with its reserve (5 %) inside `soc_kw`, where
   the inverter stops. So the sensors give it that scale: the capacity is the counted one / 0.95 and the stored energy
   is the counted energy above the minimum plus 5 % of that capacity. At the inverter's stop it shows Predbat's

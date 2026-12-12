@@ -43,10 +43,10 @@ EVENTS_KEPT = 200
 SAVE_EVERY_S = 60.0
 FORECAST_EVERY_S = 300.0
 COMPARE_EVERY_S = 60.0
-EMPTY_IDLE_W = 150.0  # the inverter stopped at its minimum: the controller's power within this
-EMPTY_HOLD_S = 120.0  # for this long
-EMPTY_SOC_MARGIN = 0.5  # the controller's SoC (what the inverter sees) at or below the minimum plus this
-EMPTY_REARM_SOC = 2.0  # a new minimum counts once the SoC has been this far above it
+STOP_IDLE_W = 150.0  # the inverter stopped at its maximum or minimum: the controller's power within this
+STOP_HOLD_S = 120.0  # for this long
+STOP_SOC_MARGIN = 0.5  # the controller's SoC (what the inverter sees) this close to the limit
+STOP_REARM_SOC = 2.0  # a new stop at the same limit counts once the SoC has been this far from it
 JOIN_GAP_V = 1.5  # the emulator's own limit for letting a pack in
 SYSTEM_CURRENT_A = 3.0
 PACK_IDLE_A = 0.3
@@ -97,8 +97,9 @@ class Engine:
         self.compare_at = 0.0
         self.inverter: dict[str, Any] = {}  # min_soc and power read from Home Assistant
         self.inverter_at = 0.0
-        self.empty_since: float | None = None
-        self.empty_done = bool(state.get("empty_done"))  # this stop at the minimum is taken: wait for the SoC to rise
+        # The inverter's stops at its maximum ("full") and minimum ("empty"): since when, and whether this one is taken
+        self.stop_since: dict[str, float] = {}
+        self.stop_done: dict[str, bool] = {k: bool(v) for k, v in (state.get("stop_done") or {}).items()}
         self.plan: dict[str, Any] | None = None
         self.shadow_said: str | None = None
         self.saved_at = now or time.time()
@@ -137,7 +138,7 @@ class Engine:
                 "queue": [c.to_dict() for c in self.queue],
                 "held": self.held,
                 "session_ended": self.session_ended,
-                "empty_done": self.empty_done,
+                "stop_done": self.stop_done,
             },
         )
         self.store.save("history", {t: list(v) for t, v in self.history.items()})
@@ -311,9 +312,18 @@ class Engine:
         cap, _ = self.capacity_kwh(pack)
         return model.energy_wh / 1000.0 + cap * self.settings.inverter_min_soc / 100.0
 
+    def bms_energy_kwh(self, pack: Pack) -> float | None:
+        """For comparison only: the BMS's own figure, its SoC (scaled, as the inverter sees it) times the capacity."""
+        soc = pack.get("SOC") if pack.get("SOC") is not None else pack.soc
+        if soc is None:
+            return None
+        cap, _ = self.capacity_kwh(pack)
+        return cap * soc / 100.0
+
     def system(self, now: float) -> dict[str, Any]:
         packs = self.pack_list()
-        online_kwh = total_kwh = stored_kwh = 0.0
+        online_kwh = total_kwh = stored_kwh = bms_kwh = 0.0
+        bms_complete = True
         out: list[str] = []
         for pack in packs:
             cap, _ = self.capacity_kwh(pack)
@@ -323,6 +333,11 @@ class Engine:
                 energy = self.energy_kwh(pack)
                 if energy is not None:
                     stored_kwh += energy
+                bms = self.bms_energy_kwh(pack)
+                if bms is None:
+                    bms_complete = False
+                else:
+                    bms_kwh += bms
             else:
                 out.append(pack.name)
         controller = self.controller_of()
@@ -340,9 +355,16 @@ class Engine:
             # What can be taken out above the inverter's minimum
             "usable_online_kwh": round(online_kwh * share, 2),
             "stored_usable_kwh": round(max(0.0, stored_kwh - reserve), 2),
+            # The check against the BMS: its SoC times the capacity, and what the controller's SoC (the inverter's) says
+            "bms_kwh": round(bms_kwh, 2) if bms_complete and online_kwh else None,
+            "bms_diff_kwh": round(stored_kwh - bms_kwh, 2) if bms_complete and online_kwh else None,
+            "controller_kwh": round(online_kwh * controller.get("SOC") / 100.0, 2)
+            if controller and controller.get("SOC") is not None and online_kwh
+            else None,
             "packs_power_w": round(sum((p.power or 0.0) for p in packs if self.status(p, now) == "online"), 1),
             "inverter_power_w": self.inverter.get("power_w"),
             "inverter_min_soc": self.min_soc(),
+            "inverter_max_soc": self.max_soc(),
             "controller": controller.to_dict(now) if controller else None,
         }
 
@@ -361,7 +383,7 @@ class Engine:
             ("forecast", self._refresh_forecast),
             ("compare", self._refresh_compare),
             ("inverter", self._refresh_inverter),
-            ("empty", self._check_empty),
+            ("stops", self._check_stops),
             ("session", self._run_session),
             ("plan", self._run_plan),
             ("rejoin", self._run_rejoin),
@@ -418,7 +440,11 @@ class Engine:
             return
         self.inverter_at = now
         out: dict[str, Any] = {}
-        for key, entity in (("min_soc", self.settings.inverter_min_soc_entity), ("power_w", self.settings.inverter_power_entity)):
+        for key, entity in (
+            ("min_soc", self.settings.inverter_min_soc_entity),
+            ("max_soc", self.settings.inverter_max_soc_entity),
+            ("power_w", self.settings.inverter_power_entity),
+        ):
             if not entity:
                 continue
             state = await self.ha_get(entity)
@@ -435,37 +461,48 @@ class Engine:
         value = self.inverter.get("min_soc")
         return value if isinstance(value, (int, float)) and 0 <= value <= 90 else self.settings.inverter_min_soc
 
-    def _check_empty(self, now: float) -> None:
-        """The inverter stopped at its minimum SoC: every pack that is in holds 0 kWh (or today's raised minimum)."""
+    def max_soc(self) -> float:
+        """The inverter's maximum SoC now: its entity when it can be read, else the setting."""
+        value = self.inverter.get("max_soc")
+        return value if isinstance(value, (int, float)) and 10 <= value <= 100 else self.settings.inverter_max_soc
+
+    def _check_stops(self, now: float) -> None:
+        """The inverter stopped at its maximum or minimum SoC: every pack that is in is set to full or to its minimum.
+        They follow the same voltage, so one pack at the limit means all of them are there."""
         controller = self.controller_of()
         if controller is None or not controller.online(now):
-            self.empty_since = None
+            self.stop_since.clear()
             return
         soc = controller.get("SOC")  # the SoC the inverter sees
         power = controller.power
-        minimum = self.min_soc()
         if soc is None or power is None:
             return
-        if soc > minimum + EMPTY_REARM_SOC and self.empty_done:
-            self.empty_done = False
-            self.dirty = True
-        at_min = soc <= minimum + EMPTY_SOC_MARGIN and abs(power) < EMPTY_IDLE_W
-        if not at_min or self.empty_done:
-            self.empty_since = None
-            return
-        self.empty_since = self.empty_since or now
-        if now - self.empty_since < EMPTY_HOLD_S:
-            return
-        self.empty_done = True
-        self.empty_since = None
-        for pack in self.pack_list():
-            if self.status(pack, now) != "online":
+        idle = abs(power) < STOP_IDLE_W
+        limits = {"full": self.max_soc(), "empty": self.min_soc()}
+        for kind, limit in limits.items():
+            at_limit = soc >= limit - STOP_SOC_MARGIN if kind == "full" else soc <= limit + STOP_SOC_MARGIN
+            away = soc < limit - STOP_REARM_SOC if kind == "full" else soc > limit + STOP_REARM_SOC
+            if away and self.stop_done.get(kind):
+                self.stop_done[kind] = False
+                self.dirty = True
+            if not (at_limit and idle) or self.stop_done.get(kind):
+                self.stop_since.pop(kind, None)
                 continue
-            model = self.models.setdefault(pack.topic, PackModel())
-            for message in model.set_empty(pack, now, self.settings, minimum):
-                self.log(message, pack.name, "info", now)
-        self.log(f"the inverter stopped at its minimum SoC ({minimum:.0f} %)", None, "info", now)
-        self.dirty = self.urgent = True
+            since = self.stop_since.setdefault(kind, now)
+            if now - since < STOP_HOLD_S:
+                continue
+            self.stop_done[kind] = True
+            self.stop_since.pop(kind, None)
+            for pack in self.pack_list():
+                if self.status(pack, now) != "online":
+                    continue
+                model = self.models.setdefault(pack.topic, PackModel())
+                setter = model.set_full if kind == "full" else model.set_empty
+                for message in setter(pack, now, self.settings, limit):
+                    self.log(message, pack.name, "info", now)
+            word = "maximum" if kind == "full" else "minimum"
+            self.log(f"the inverter stopped at its {word} SoC ({limit:.0f} %)", None, "info", now)
+            self.dirty = self.urgent = True
 
     def _views(self, now: float) -> list[PackView]:
         return [
@@ -895,6 +932,10 @@ class Engine:
                     "capacity_measured_at": (model.counted_capacity(now) or model.held_capacity(now) or {}).get("t"),
                     "capacity_readings": model.cap_readings[-20:],
                     "energy_kwh": round(self.energy_kwh(pack), 2) if model.energy_wh is not None else None,
+                    "bms_energy_kwh": round(self.bms_energy_kwh(pack), 2) if self.bms_energy_kwh(pack) is not None else None,
+                    "bms_diff_kwh": round(self.energy_kwh(pack) - self.bms_energy_kwh(pack), 2)
+                    if model.energy_wh is not None and self.bms_energy_kwh(pack) is not None
+                    else None,
                     "usable_kwh": round(cap * (1.0 - self.settings.inverter_min_soc / 100.0), 2),
                     "energy_usable_kwh": round(model.energy_wh / 1000.0, 2) if model.energy_wh is not None else None,
                     "energy_anchor": model.anchor,

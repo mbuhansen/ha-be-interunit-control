@@ -75,9 +75,10 @@ It is off by default. When off, the pilot only shows the plan and logs "would st
 
 ## Inverter
 
-Under **Settings → Home Assistant sources** the inverter's minimum SoC entity (Kostal:
-`number.<inverter>_battery_minimum_soc_limit`) and battery power entity (Kostal: `sensor.<scb>_battery_power`) can be
-set. The minimum moves the 0 kWh point when the inverter raises it; without it the setting (5 %) is used. The power
+Under **Settings → Home Assistant sources** the inverter's minimum and maximum SoC entities (Kostal:
+`number.<inverter>_battery_minimum_soc_limit` and `..._maximum_soc_limit`) and battery power entity (Kostal: `sensor.<scb>_battery_power`) can be
+set. The inverter's stops at these limits are the fixed points of the stored energy; without the entities the settings
+(5 % and 100 %) are used. The power
 is only shown next to the packs' sum, as a check. Kostal counts discharging as positive, hence the factor −1.
 
 ## Predbat

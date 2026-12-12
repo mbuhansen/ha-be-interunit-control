@@ -21,8 +21,7 @@ class Settings:
     price_margin: float = 0.10  # an hour is expensive above median * (1 + margin)
     energy_margin: float = 0.20  # the other packs must cover the expected discharge + this
     # Energy counting
-    charge_efficiency: float = 0.96  # share of the charged DC energy that can be taken out again
-    full_current_a: float = 3.0
+    inverter_max_soc: float = 100.0  # the inverter's maximum SoC: stopped there, the packs are full
     inverter_min_soc: float = 5.0  # the inverter's usual minimum SoC: stopped there, the stored energy is 0
     # Automation (off: recommends and logs what it would do)
     auto_balancing: bool = False
@@ -30,6 +29,7 @@ class Settings:
     predbat_rates_entity: str = "predbat.rates"
     predbat_soc_entity: str = "predbat.soc_kw_best"
     compare_entity: str = ""  # optional, shown next to the stored energy (e.g. the inverter's SoC)
+    inverter_max_soc_entity: str = ""  # optional: the inverter's maximum SoC now
     inverter_min_soc_entity: str = ""  # optional: the inverter's minimum SoC now (it may raise it in the cold)
     inverter_power_entity: str = ""  # optional: the battery power the inverter measures, shown next to the packs' sum
     inverter_power_factor: float = -1.0  # times this gives Battery-Emulator's sign (charging positive); -1 for Kostal
@@ -102,6 +102,5 @@ LIMITS: dict[str, tuple[float, float]] = {
     "energy_margin": (0, 2),
     "inverter_min_soc": (0, 50),
     "inverter_power_factor": (-1000, 1000),
-    "charge_efficiency": (0.8, 1.0),
-    "full_current_a": (0.5, 20),
+    "inverter_max_soc": (50, 100),
 }

@@ -37,6 +37,7 @@ class Spec:
 
 
 KWH = dict(unit=UnitOfEnergy.KILO_WATT_HOUR, device_class=SensorDeviceClass.ENERGY_STORAGE, state_class=SensorStateClass.MEASUREMENT, precision=2)
+DIFF = dict(unit=UnitOfEnergy.KILO_WATT_HOUR, state_class=SensorStateClass.MEASUREMENT, precision=2)  # may be negative
 
 
 def _next_balancing(d: dict[str, Any]) -> datetime | None:
@@ -57,6 +58,8 @@ SYSTEM = [
          SensorStateClass.MEASUREMENT, 1),
     Spec("usable_capacity_online", lambda d: (d.get("system") or {}).get("capacity_online_kwh"), **KWH,
          attrs=lambda d: {k: (d.get("system") or {}).get(k) for k in ("usable_online_kwh", "reserve_kwh")}),
+    Spec("bms_difference", lambda d: (d.get("system") or {}).get("bms_diff_kwh"), **DIFF,
+         attrs=lambda d: {k: (d.get("system") or {}).get(k) for k in ("bms_kwh", "controller_kwh")}),
     Spec("usable_capacity_total", lambda d: (d.get("system") or {}).get("capacity_total_kwh"), **KWH),
     Spec("capacity_missing", lambda d: (d.get("system") or {}).get("capacity_missing_kwh"), **KWH,
          attrs=lambda d: {"packs_out": (d.get("system") or {}).get("packs_out") or []}),
@@ -72,6 +75,7 @@ PACK = [
         "source": p.get("capacity_source"), "measured_at": p.get("capacity_measured_at"),
         "bms_estimate_kwh": p.get("bms_capacity_kwh"), "learned_kwh": p.get("learned_capacity_kwh")}),
     Spec("stored_energy", lambda p: p.get("energy_kwh"), **KWH, attrs=lambda p: {"anchor": p.get("energy_anchor"), "above_minimum_kwh": p.get("energy_usable_kwh")}),
+    Spec("bms_difference", lambda p: p.get("bms_diff_kwh"), **DIFF, attrs=lambda p: {"bms_kwh": p.get("bms_energy_kwh")}),
     Spec("soc", lambda p: p.get("soc"), PERCENTAGE, SensorDeviceClass.BATTERY, SensorStateClass.MEASUREMENT, 1),
     Spec("delta_at_full", lambda p: p.get("delta_at_full_mv"), UnitOfElectricPotential.MILLIVOLT, SensorDeviceClass.VOLTAGE,
          SensorStateClass.MEASUREMENT, 0, attrs=lambda p: {"history": p.get("delta_daily") or []}),

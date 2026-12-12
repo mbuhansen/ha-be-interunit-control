@@ -80,6 +80,12 @@
       },
       "pack_last_balanced": {
         "name": "Last balanced"
+      },
+      "bms_difference": {
+        "name": "Difference from the BMS"
+      },
+      "pack_bms_difference": {
+        "name": "Difference from the BMS"
       }
     },
     "binary_sensor": {

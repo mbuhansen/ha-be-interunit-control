@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.0
+
+- Full is the inverter's stop at its maximum SoC (the controller's SoC at 100 % and under 150 W for 2 minutes), like
+  the minimum: every pack that is in is set to full. The cells reach about 4.09 V on a charge to 90 % too, so they
+  were no sign of full.
+- The power is counted 1:1: the charge and discharge losses are Predbat's and are no longer counted twice. The
+  settings "charge efficiency" and "full below current" are gone; "inverter maximum SoC" and its entity are new.
+- Check against the BMS: its SoC times the capacity and the difference, per pack and for the system, also as the
+  sensor `bms_difference`.
+
 ## 0.3.1
 
 - The stored energy and capacity sensors are on Predbat's scale: 0 to 100 %, with the inverter's minimum (5 %)

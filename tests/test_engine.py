@@ -313,7 +313,39 @@ def test_inverter_stopped_at_its_minimum_sets_every_pack_in_to_zero(tmp_path):
     assert sysfig["stored_kwh"] == sysfig["reserve_kwh"] > 0
     assert abs(sysfig["reserve_kwh"] - sysfig["capacity_online_kwh"] * 0.05) < 0.02
     assert sysfig["stored_usable_kwh"] == 0 and sysfig["stored_soc"] == 5.0
-    assert e.empty_done
+    assert e.stop_done["empty"]
+
+
+def test_inverter_stopped_at_its_maximum_sets_every_pack_in_to_full(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    feed(e, T0 + 10, ctrl_soc=100.0, ctrl_power=0)
+    run(e, T0 + 10)
+    feed(e, T0 + 140, ctrl_soc=100.0, ctrl_power=0)
+    run(e, T0 + 140)
+    for p in PACKS:
+        m = e.models[p]
+        assert m.anchor == "full" and abs(m.energy_wh - m.usable_wh(e.packs[p], T0 + 140)) < 0.01
+    sysfig = e.system(T0 + 140)
+    assert abs(sysfig["stored_kwh"] - sysfig["capacity_online_kwh"]) < 0.05 and sysfig["stored_soc"] == 100.0
+    # Taken once: the next stop at the maximum counts after the SoC has been down 2 %
+    e.models[PACKS[0]].energy_wh -= 1000
+    feed(e, T0 + 400, ctrl_soc=100.0, ctrl_power=0)
+    run(e, T0 + 400)
+    assert e.models[PACKS[0]].energy_wh < e.models[PACKS[0]].usable_wh(e.packs[PACKS[0]], T0 + 400) - 900
+
+
+def test_stored_energy_is_checked_against_the_bms(tmp_path):
+    e, _ = setup(tmp_path)
+    for p in PACKS:
+        e.on_mqtt(f"{p}/info", raw(info(SOC=60.0)), T0)
+    run(e, T0)
+    sysfig = e.system(T0)
+    expected = sum(e.capacity_kwh(e.packs[p])[0] * 0.6 for p in PACKS)
+    assert abs(sysfig["bms_kwh"] - expected) < 0.05
+    assert abs(sysfig["bms_diff_kwh"] - (sysfig["stored_kwh"] - sysfig["bms_kwh"])) < 0.05
+    snap = e.snapshot(T0)
+    assert all(p["bms_energy_kwh"] is not None and p["bms_diff_kwh"] is not None for p in snap["packs"])
 
 
 def test_inverter_minimum_read_from_home_assistant(tmp_path):
