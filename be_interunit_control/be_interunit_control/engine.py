@@ -621,7 +621,7 @@ class Engine:
         )
         if error is None:
             main = self.packs.get(self.rejoin.pack or "")
-            self.log("rejoin assist: making the highest pack the main pack", main.name if main else None, "info", now)
+            self.log("rejoin assist: PAUSE the controller, then STOP and RESUME it so it closes the highest pack first", main.name if main else None, "info", now)
             for c in cmds:
                 self._queue(c, now)
             self.dirty = self.urgent = True
@@ -655,6 +655,7 @@ class Engine:
                 self.held[cmd.topic] = {"at": None, "tries": 0}
             elif cmd.command == "RESUME" and cmd.topic in self.held:
                 self.held[cmd.topic]["at"] = now
+            self.rejoin.sent(cmd, now)  # its waits count from when a command went out
             self.dirty = self.urgent = True
             self.log(f"sent {cmd.command}", name, "info", now)
             return  # one per tick: the gap is kept even when ticks come fast

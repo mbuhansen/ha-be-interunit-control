@@ -1,15 +1,18 @@
-"""Rejoin assist: make the pack with the highest voltage the main pack, and let the controller do the rest.
+"""Rejoin assist: let the controller make the pack with the highest voltage the main pack.
 
-The controller emulator joins packs itself: from a 1.8 V gap it runs a pre-join, discharging the highest pack down to
-0.5 V before it closes the next one in. What it cannot do is change which pack is the main pack. So, while the
-system discharges:
+The controller emulator (Inter-unit, CONTROLLER-CAN.cpp) closes the highest pack first - plus every pack within 1.5 V
+of it - whenever the DC bus is empty, as it does after its start-up grace period. The others then come in by its
+pre-join (from a 1.8 V gap, with load). An equipment stop on the controller opens every contactor and resets the
+permissions; the RESUME after it finds the bus empty. So, while the system discharges:
 
-1. PAUSE the controller, STOP every pack (all contactors open),
-2. RESUME the highest pack, RESUME the controller: it comes in as the main pack,
-3. once it carries current, RESUME the others. They wait until the controller lets them in.
+1. PAUSE the controller (power to 0) and wait 5 s after it was sent, so the inverter stops discharging,
+2. STOP the controller: it opens every contactor,
+3. wait until every pack carries no current, at least 10 s after the STOP: the bus must be empty,
+4. RESUME the controller: it closes the highest pack first and lets the others in by pre-join.
 
-If the highest pack is not in within 10 minutes, a pack goes away or faults, or the controller is gone, every pack and
-the controller are RESUMEd. The machine only returns commands; the engine sends them, a few seconds apart, in order."""
+The packs themselves are never commanded. If the bus is not empty within 60 s, the highest pack is not in within
+10 minutes, a pack faults or the controller goes away, the controller is RESUMEd. The machine only returns commands;
+the engine sends them and reports back when each one went out (sent)."""
 
 from __future__ import annotations
 
@@ -17,7 +20,11 @@ from dataclasses import dataclass
 from typing import Any
 
 DISCHARGE_W = 300.0  # only while the system discharges at least this much (positive power is charging)
-MAIN_JOIN_S = 600.0  # the highest pack must be in as the main pack within this
+PAUSE_WAIT_S = 5.0  # after PAUSE went out: time for the inverter to stop discharging before STOP
+EMPTY_MIN_S = 10.0  # after STOP went out: at least this long, with no pack carrying current, before RESUME
+EMPTY_TIMEOUT_S = 60.0  # the bus must be empty within this after STOP
+MAIN_JOIN_S = 600.0  # the highest pack must be in within this after RESUME
+SEND_TIMEOUT_S = 60.0  # a command not sent within this (MQTT down): give up
 CONTROLLER_GONE_S = 120.0
 CARRY_A = 0.3  # a pack carrying at least this is on the DC link
 
@@ -58,10 +65,12 @@ def restore_all(packs: list[PackView], controller: str | None) -> list[Command]:
 class Rejoin:
     def __init__(self, state: dict[str, Any] | None = None) -> None:
         s = state or {}
-        self.phase: str = s.get("phase", "idle")  # idle, wait_main
-        self.pack: str | None = s.get("pack")  # the highest pack, becoming the main pack
-        self.isolated: list[str] = list(s.get("isolated", []))  # the others, opened until it is in
+        self.phase: str = s.get("phase", "idle")  # idle, pausing, opening, closing
+        self.pack: str | None = s.get("pack")  # the highest pack
+        self.controller: str | None = s.get("controller")
         self.started: float | None = s.get("started")
+        self.phase_at: float | None = s.get("phase_at")  # when this phase's command was queued
+        self.sent_at: float | None = s.get("sent_at")  # when it went out
         self.controller_gone_since: float | None = None
         self.result: str | None = s.get("result")
         self.result_at: float | None = s.get("result_at")
@@ -70,8 +79,10 @@ class Rejoin:
         return {
             "phase": self.phase,
             "pack": self.pack,
-            "isolated": self.isolated,
+            "controller": self.controller,
             "started": self.started,
+            "phase_at": self.phase_at,
+            "sent_at": self.sent_at,
             "result": self.result,
             "result_at": self.result_at,
         }
@@ -80,10 +91,17 @@ class Rejoin:
     def active(self) -> bool:
         return self.phase != "idle"
 
+    @property
+    def isolated(self) -> list[str]:
+        return []  # the packs are never commanded
+
     def _finish(self, result: str, now: float) -> None:
-        self.phase, self.pack, self.isolated, self.started = "idle", None, [], None
-        self.controller_gone_since = None
+        self.phase, self.pack, self.controller = "idle", None, None
+        self.started = self.phase_at = self.sent_at = self.controller_gone_since = None
         self.result, self.result_at = result, now
+
+    def _next(self, phase: str, now: float) -> None:
+        self.phase, self.phase_at, self.sent_at = phase, now, None
 
     def start(
         self,
@@ -93,7 +111,7 @@ class Rejoin:
         controller_power: float | None,
         now: float,
     ) -> tuple[str | None, list[Command]]:
-        """Make the highest pack the main pack. Returns why it cannot, or None and the commands to send."""
+        """Begin. Returns why it cannot, or None and the commands to send."""
         if self.active:
             return "rejoin assist is already running", []
         if not controller or not controller_online:
@@ -108,43 +126,74 @@ class Rejoin:
         highest = max(packs, key=lambda p: p.voltage or 0.0)
         if highest.joined and abs(highest.current or 0.0) >= CARRY_A:
             return f"{highest.topic}, the highest pack, is in already", []
-        others = [p.topic for p in packs if p.topic != highest.topic]
-        self.phase, self.pack, self.isolated = "wait_main", highest.topic, others
-        self.started = now
+        self.pack, self.controller, self.started = highest.topic, controller, now
         self.result = None
-        cmds = [Command(controller, "PAUSE")]
-        cmds += [Command(p.topic, "STOP") for p in packs]
-        cmds += [Command(highest.topic, "RESUME"), Command(controller, "RESUME")]
-        return None, cmds
+        self._next("pausing", now)
+        return None, [Command(controller, "PAUSE")]
+
+    def sent(self, cmd: Command, now: float) -> None:
+        """The engine tells when a command of this phase went out."""
+        if not self.active or cmd.topic != self.controller:
+            return
+        expected = {"pausing": "PAUSE", "opening": "STOP", "closing": "RESUME"}.get(self.phase)
+        if cmd.command == expected and self.sent_at is None:
+            self.sent_at = now
 
     def abort(self, reason: str, packs: list[PackView], controller: str | None, now: float) -> list[Command]:
+        """Back to normal: the controller RESUMEd (that clears both its pause and its equipment stop)."""
+        target = self.controller or controller
         was_active = self.active
         self._finish(f"aborted: {reason}", now)
-        return restore_all(packs, controller) if was_active else []
+        return [Command(target, "RESUME")] if was_active and target else []
 
     def step(
         self, packs: list[PackView], controller: str | None, now: float, controller_online: bool = True
     ) -> tuple[list[str], list[Command]]:
         """One look at the situation. Returns messages and the commands to send."""
-        if not self.active or self.pack is None or self.started is None:
+        if not self.active or self.phase_at is None:
             return [], []
-        main = next((p for p in packs if p.topic == self.pack), None)
-        if main is None or not main.online:
-            return ["rejoin assist stopped: the highest pack went away"], self.abort("the highest pack went away", packs, controller, now)
+
+        def stop(reason: str) -> tuple[list[str], list[Command]]:
+            return [f"rejoin assist stopped: {reason}"], self.abort(reason, packs, controller, now)
+
         if any(p.faulted for p in packs):
-            return ["rejoin assist stopped: a pack reports a fault"], self.abort("a pack reports a fault", packs, controller, now)
+            return stop("a pack reports a fault")
         if controller_online:
             self.controller_gone_since = None
         else:
             self.controller_gone_since = self.controller_gone_since or now
             if now - self.controller_gone_since >= CONTROLLER_GONE_S:
-                return ["rejoin assist stopped: the controller is offline"], self.abort("the controller is offline", packs, controller, now)
-        if main.joined and abs(main.current or 0.0) >= CARRY_A:
-            others = list(self.isolated)
-            self._finish("done", now)
-            return [f"{main.topic} is in as the main pack: letting the others in"], [Command(t, "RESUME") for t in others]
-        if now - self.started > MAIN_JOIN_S:
-            return ["rejoin assist stopped: the highest pack did not come in within 10 minutes"], self.abort(
-                "the highest pack did not come in within 10 minutes", packs, controller, now
-            )
+                return stop("the controller is offline")
+        if self.sent_at is None:
+            if now - self.phase_at > SEND_TIMEOUT_S:
+                return stop("a command to the controller could not be sent")
+            return [], []
+
+        if self.phase == "pausing":
+            if now - self.sent_at >= PAUSE_WAIT_S:
+                self._next("opening", now)
+                return ["controller paused: opening every contactor (STOP on the controller)"], [Command(self.controller, "STOP")]
+            return [], []
+
+        if self.phase == "opening":
+            empty = all(abs(p.current or 0.0) < CARRY_A for p in packs if p.online)
+            if empty and now - self.sent_at >= EMPTY_MIN_S:
+                highest = max((p for p in packs if p.online and p.voltage is not None), key=lambda p: p.voltage or 0.0, default=None)
+                self.pack = highest.topic if highest else self.pack
+                self._next("closing", now)
+                return [f"every contactor open: RESUME, the controller closes {self.pack} first"], [Command(self.controller, "RESUME")]
+            if now - self.sent_at > EMPTY_TIMEOUT_S:
+                return stop("the packs still carried current 60 s after STOP")
+            return [], []
+
+        if self.phase == "closing":
+            main = next((p for p in packs if p.topic == self.pack), None)
+            if main is not None and main.online and abs(main.current or 0.0) >= CARRY_A:
+                self._finish("done", now)
+                return [f"{main.topic} is in as the main pack; the controller lets the others in by pre-join"], []
+            if now - self.sent_at > MAIN_JOIN_S:
+                # The controller is RESUMEd already; nothing else to undo
+                self._finish("aborted: the highest pack was not in within 10 minutes", now)
+                return ["rejoin assist stopped: the highest pack was not in within 10 minutes"], []
+            return [], []
         return [], []

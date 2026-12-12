@@ -35,11 +35,11 @@ Status: first version, not yet run live.
   out, with 20 % margin. Windows with fewer expensive half hours (above the 24-hour median + 10 %) and ending before an
   evening discharge are preferred. The pack must be at 95 % or more. Only one pack balances at a time.
 - **Rejoin assist**: the controller emulator joins packs itself (from a 1.8 V gap it runs a pre-join and discharges the
-  highest pack down to 0.5 V), but it cannot change which pack is the main pack. The assist does that, and only while
-  the system discharges: it pauses the controller, opens every contactor (STOP), closes the highest pack first and
-  resumes the controller. Once that pack carries current the others are let in (RESUME) and wait for the controller.
-  If the highest pack is not in within 10 minutes, or a pack faults or goes away, every pack and the controller are
-  RESUMEd.
+  highest pack down to 0.5 V), but it cannot change which pack is the main pack. When the DC bus is empty, as after
+  its start-up, the controller closes the highest pack first. The assist uses that, and only while the system
+  discharges: it PAUSEs the controller, waits 5 s so the inverter stops discharging, STOPs the controller (every
+  contactor opens), waits until no pack carries current and RESUMEs the controller. The packs are never commanded.
+  If the bus is not empty within 60 s, or a pack faults or the controller goes away, the controller is RESUMEd.
 - **Auto balancing is off by default.** Then the pilot only shows its plan and logs what it would do.
 
 ## In Home Assistant

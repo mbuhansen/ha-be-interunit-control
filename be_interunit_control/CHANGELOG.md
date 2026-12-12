@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.3
+
+- Simpler rejoin assist: only the controller is commanded. PAUSE, 5 s for the inverter to stop discharging, STOP
+  (the controller opens every contactor), and once no pack carries current, RESUME: the controller finds the bus
+  empty and closes the highest pack first, as after its start-up; the others come in by its pre-join. The waits
+  count from when a command actually went out.
+
 ## 0.2.2
 
 - New rejoin assist: the controller now joins packs itself with its pre-join, so the assist only makes the pack with

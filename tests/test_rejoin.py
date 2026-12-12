@@ -1,4 +1,4 @@
-from be_interunit_control.rejoin import PackView, Rejoin
+from be_interunit_control.rejoin import Command, PackView, Rejoin
 
 T0 = 1_800_000_000.0
 CTRL = "battery-emulator-d288"
@@ -17,19 +17,43 @@ def cmds(lst):
     return [(c.topic, c.command) for c in lst]
 
 
-def test_highest_pack_becomes_the_main_pack_then_the_others_are_let_in():
+def started(at=T0):
     r = Rejoin()
-    error, out = r.start(views(400, 385, 386, joined=(False, True, True)), CTRL, True, DISCHARGE, T0)
+    error, out = r.start(views(400, 385, 386, joined=(False, True, True)), CTRL, True, DISCHARGE, at)
     assert error is None
-    assert cmds(out) == [
-        (CTRL, "PAUSE"), ("p1", "STOP"), ("p2", "STOP"), ("p3", "STOP"), ("p1", "RESUME"), (CTRL, "RESUME"),
-    ]
-    assert r.pack == "p1" and r.isolated == ["p2", "p3"]
-    _, out = r.step(views(400, 385, 386, joined=(False, False, False), current=(0.0, 0.0, 0.0)), CTRL, T0 + 30)
+    return r, out
+
+
+def test_pause_then_stop_then_resume_the_controller():
+    r, out = started()
+    assert cmds(out) == [(CTRL, "PAUSE")] and r.phase == "pausing" and r.pack == "p1"
+    # The 5 s count from when PAUSE went out, not from when it was queued
+    assert r.step(views(400, 385, 386, joined=(False, True, True)), CTRL, T0 + 20) == ([], [])
+    r.sent(Command(CTRL, "PAUSE"), T0 + 20)
+    _, out = r.step(views(400, 385, 386, joined=(False, True, True)), CTRL, T0 + 24)
+    assert out == []
+    _, out = r.step(views(400, 385, 386, joined=(False, True, True), current=(0, 0, 0)), CTRL, T0 + 25)
+    assert cmds(out) == [(CTRL, "STOP")] and r.phase == "opening"
+    r.sent(Command(CTRL, "STOP"), T0 + 26)
+    # Empty, but not yet 10 s after STOP
+    _, out = r.step(views(400, 385, 386, joined=(False, False, False), current=(0, 0, 0)), CTRL, T0 + 30)
+    assert out == []
+    # 10 s, but a pack still carries current
+    _, out = r.step(views(400, 385, 386, current=(0, -5.0, 0)), CTRL, T0 + 40)
+    assert out == []
+    _, out = r.step(views(400, 385, 386, joined=(False, False, False), current=(0, 0, 0)), CTRL, T0 + 41)
+    assert cmds(out) == [(CTRL, "RESUME")] and r.phase == "closing"
+    r.sent(Command(CTRL, "RESUME"), T0 + 42)
+    _, out = r.step(views(400, 385, 386, joined=(False, False, False), current=(0, 0, 0)), CTRL, T0 + 60)
     assert out == [] and r.active
-    msgs, out = r.step(views(399, 385, 386, joined=(True, False, False), current=(-20.0, 0.0, 0.0)), CTRL, T0 + 60)
-    assert cmds(out) == [("p2", "RESUME"), ("p3", "RESUME")]  # the controller lets them in with its pre-join
-    assert r.result == "done" and not r.active
+    msgs, out = r.step(views(399, 385, 386, joined=(True, False, False), current=(-20.0, 0, 0)), CTRL, T0 + 70)
+    assert out == [] and r.result == "done" and not r.active and "main pack" in msgs[0]
+
+
+def test_packs_are_never_commanded():
+    r, out = started()
+    assert all(c.topic == CTRL for c in out) and r.isolated == []
+    assert r.sent(Command("p1", "PAUSE"), T0 + 1) is None and r.sent_at is None  # not the controller
 
 
 def test_the_highest_is_picked_whatever_pack_waits():
@@ -56,25 +80,54 @@ def test_refused_when_the_highest_is_in_already_or_a_pack_is_not_ready():
     assert "controller" in error
 
 
-def test_not_in_within_10_minutes_lets_everything_in_again():
-    r = Rejoin()
-    r.start(views(400, 385, 386, joined=(False, True, True)), CTRL, True, DISCHARGE, T0)
-    idle = views(400, 385, 386, joined=(False, False, False), current=(0.0, 0.0, 0.0))
-    _, out = r.step(idle, CTRL, T0 + 599)
-    assert out == []
-    msgs, out = r.step(idle, CTRL, T0 + 601)
-    assert cmds(out) == [(CTRL, "PAUSE"), ("p1", "RESUME"), ("p2", "RESUME"), ("p3", "RESUME"), (CTRL, "RESUME")]
-    assert r.result.startswith("aborted")
+def test_not_sent_in_time_resumes_the_controller():
+    r, _ = started()
+    msgs, out = r.step(views(400, 385, 386, joined=(False, True, True)), CTRL, T0 + 61)
+    assert cmds(out) == [(CTRL, "RESUME")] and not r.active and "sent" in msgs[0]
 
 
-def test_fault_or_controller_gone_aborts():
-    r = Rejoin()
-    r.start(views(400, 385, 386, joined=(False, True, True)), CTRL, True, DISCHARGE, T0)
-    _, out = r.step(views(400, 385, 386, faulted=(False, True, False)), CTRL, T0 + 10)
-    assert r.result.startswith("aborted") and (CTRL, "RESUME") in cmds(out)
-    r = Rejoin()
-    r.start(views(400, 385, 386, joined=(False, True, True)), CTRL, True, DISCHARGE, T0)
-    idle = views(400, 385, 386, joined=(False, False, False), current=(0.0, 0.0, 0.0))
-    r.step(idle, CTRL, T0 + 10, controller_online=False)
-    _, out = r.step(idle, CTRL, T0 + 200, controller_online=False)
-    assert r.result.startswith("aborted") and ("p2", "RESUME") in cmds(out)
+def test_current_after_stop_resumes_the_controller():
+    r, _ = started()
+    r.sent(Command(CTRL, "PAUSE"), T0)
+    r.step(views(400, 385, 386, joined=(False, True, True)), CTRL, T0 + 5)
+    r.sent(Command(CTRL, "STOP"), T0 + 6)
+    _, out = r.step(views(400, 385, 386, current=(0, -5.0, -5.0)), CTRL, T0 + 60)
+    assert out == [] and r.active
+    msgs, out = r.step(views(400, 385, 386, current=(0, -5.0, -5.0)), CTRL, T0 + 67)
+    assert cmds(out) == [(CTRL, "RESUME")] and not r.active and r.result.startswith("aborted")
+
+
+def test_main_not_in_within_10_minutes_ends_without_commands():
+    r, _ = started()
+    r.sent(Command(CTRL, "PAUSE"), T0)
+    r.step(views(400, 385, 386, joined=(False, True, True)), CTRL, T0 + 5)
+    r.sent(Command(CTRL, "STOP"), T0 + 5)
+    r.step(views(400, 385, 386, current=(0, 0, 0)), CTRL, T0 + 15)
+    r.sent(Command(CTRL, "RESUME"), T0 + 15)
+    msgs, out = r.step(views(400, 385, 386, current=(0, 0, 0)), CTRL, T0 + 15 + 601)
+    assert out == [] and not r.active and "10 minutes" in r.result
+
+
+def test_fault_or_abort_resumes_the_controller():
+    r, _ = started()
+    _, out = r.step(views(400, 385, 386, faulted=(False, True, False)), CTRL, T0 + 1)
+    assert cmds(out) == [(CTRL, "RESUME")] and not r.active
+    r, _ = started()
+    assert cmds(r.abort("abort pressed", [], None, T0 + 1)) == [(CTRL, "RESUME")]
+    assert Rejoin().abort("x", [], CTRL, T0) == []  # nothing to undo when idle
+
+
+def test_controller_offline_for_two_minutes_stops():
+    r, _ = started()
+    r.sent(Command(CTRL, "PAUSE"), T0)
+    _, out = r.step(views(400, 385, 386, joined=(False, True, True)), CTRL, T0 + 1, controller_online=False)
+    assert out == [] and r.active
+    _, out = r.step(views(400, 385, 386, joined=(False, True, True)), CTRL, T0 + 121, controller_online=False)
+    assert cmds(out) == [(CTRL, "RESUME")] and not r.active
+
+
+def test_state_survives_a_round_trip():
+    r, _ = started()
+    r.sent(Command(CTRL, "PAUSE"), T0 + 1)
+    r2 = Rejoin(r.to_dict())
+    assert (r2.phase, r2.pack, r2.controller, r2.sent_at) == ("pausing", "p1", CTRL, T0 + 1)

@@ -131,7 +131,7 @@ def test_waiting_pack_detected_and_auto_rejoin_only_when_auto_is_on(tmp_path):
     feed(e, t + 5, voltages=(400, 385, 385), currents=(0.0, -10.0, -10.0), ctrl_power=-7700)
     drain(e, t + 5)
     assert (CTRL, "PAUSE", "PRESS") in sent.commands()
-    assert (PACKS[1], "STOP", "PRESS") in sent.commands()
+    assert all(topic == CTRL for topic, _, _ in sent.commands())  # the packs are never commanded
     assert e.rejoin.pack == PACKS[0]  # the highest pack becomes the main pack
 
 
@@ -170,8 +170,9 @@ def test_restart_during_rejoin_lets_everything_in(tmp_path):
     feed(e, T0, voltages=(400.0, 385.0, 385.0), currents=(0.0, -10.0, -10.0), ctrl_power=-3000)
     assert e.start_rejoin(PACKS[0], T0) is None
     run(e, T0 + 5)
-    run(e, T0 + 9)  # PAUSE controller went out, the STOPs are still queued
-    assert e.rejoin.phase == "wait_main"
+    run(e, T0 + 9)  # PAUSE went out
+    run(e, T0 + 15)  # 5 s later: STOP queued
+    assert e.rejoin.phase == "opening"
     e2 = Engine(Store(tmp_path), now=T0 + 20)
     assert not e2.rejoin.active
     queued = [(c.topic, c.command) for c in e2.queue]
