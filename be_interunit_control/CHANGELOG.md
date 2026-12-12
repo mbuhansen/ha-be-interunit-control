@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.4
+
+- The log names the controller commands as the emulator's buttons in Home Assistant: Pause charge/discharge (PAUSE),
+  Open Contactors (STOP) and Resume charge/discharge (RESUME). So does the rejoin assist's confirm text.
+
 ## 0.2.3
 
 - Simpler rejoin assist: only the controller is commanded. PAUSE, 5 s for the inverter to stop discharging, STOP

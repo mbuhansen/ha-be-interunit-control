@@ -172,7 +172,7 @@ class Rejoin:
         if self.phase == "pausing":
             if now - self.sent_at >= PAUSE_WAIT_S:
                 self._next("opening", now)
-                return ["controller paused: opening every contactor (STOP on the controller)"], [Command(self.controller, "STOP")]
+                return ["controller paused: Open Contactors (STOP) on the controller"], [Command(self.controller, "STOP")]
             return [], []
 
         if self.phase == "opening":
@@ -181,7 +181,7 @@ class Rejoin:
                 highest = max((p for p in packs if p.online and p.voltage is not None), key=lambda p: p.voltage or 0.0, default=None)
                 self.pack = highest.topic if highest else self.pack
                 self._next("closing", now)
-                return [f"every contactor open: RESUME, the controller closes {self.pack} first"], [Command(self.controller, "RESUME")]
+                return [f"every contactor open: Resume charge/discharge (RESUME) on the controller, it closes {self.pack} first"], [Command(self.controller, "RESUME")]
             if now - self.sent_at > EMPTY_TIMEOUT_S:
                 return stop("the packs still carried current 60 s after STOP")
             return [], []

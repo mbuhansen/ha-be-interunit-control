@@ -27,6 +27,12 @@ from .store import Store
 _LOGGER = logging.getLogger(__name__)
 
 COMMAND_GAP_S = 3.0  # between two commands
+# The names of the emulator's buttons in Home Assistant, so the log matches them
+BUTTON_NAMES = {
+    "PAUSE": "Pause charge/discharge (PAUSE)",
+    "RESUME": "Resume charge/discharge (RESUME)",
+    "STOP": "Open Contactors (STOP)",
+}
 WAITING_S = 60.0  # a pack has to look left out this long before it counts as waiting
 REJOIN_AUTO_AFTER_S = 600.0  # auto: start the rejoin assist when a pack has waited this long
 CONFIRM_S = 300.0  # a pack told to balance must be asleep within this
@@ -621,7 +627,7 @@ class Engine:
         )
         if error is None:
             main = self.packs.get(self.rejoin.pack or "")
-            self.log("rejoin assist: PAUSE the controller, then STOP and RESUME it so it closes the highest pack first", main.name if main else None, "info", now)
+            self.log("rejoin assist: Pause charge/discharge on the controller, then Open Contactors (STOP) and Resume charge/discharge, so it closes the highest pack first", main.name if main else None, "info", now)
             for c in cmds:
                 self._queue(c, now)
             self.dirty = self.urgent = True
@@ -657,7 +663,7 @@ class Engine:
                 self.held[cmd.topic]["at"] = now
             self.rejoin.sent(cmd, now)  # its waits count from when a command went out
             self.dirty = self.urgent = True
-            self.log(f"sent {cmd.command}", name, "info", now)
+            self.log(f"sent {BUTTON_NAMES.get(cmd.command, cmd.command)}", name, "info", now)
             return  # one per tick: the gap is kept even when ticks come fast
 
     def _check_held(self, now: float) -> None:
