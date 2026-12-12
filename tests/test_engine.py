@@ -368,3 +368,21 @@ def test_inverter_power_read_from_home_assistant(tmp_path):
     e.ha_get = ha_get
     run(e, T0)
     assert e.system(T0)["inverter_power_w"] == -5124.0  # Kostal: positive is discharging
+
+
+def test_every_cell_voltage_is_kept_from_spec_data(tmp_path):
+    e, _ = setup(tmp_path)
+    volts = [4.01 + (i % 12) * 0.001 for i in range(96)]
+    volts[5] = 0.0  # not read by the BMS: no value
+    volts[7] = None
+    e.on_mqtt(f"{PACKS[0]}/spec_data", raw({"cell_voltages": volts, "cell_balancing": [i == 3 for i in range(96)]}), T0)
+    cells = e.snapshot(T0)["packs"][0]["cells"]
+    assert len(cells["v"]) == 96 and cells["v"][5] is None and cells["v"][7] is None and cells["v"][0] == 4.01
+    assert cells["balancing"][3] and not cells["balancing"][4]
+    assert cells["per_module"] == 12 and cells["at"] == T0
+    e.on_mqtt(f"{CTRL}/spec_data", raw({"cell_voltages": volts}), T0)  # the controller has no cells of its own here
+    assert e.packs[CTRL].cells == []
+    # Asleep (balancing): the values are frozen, the last real ones are kept
+    e.on_mqtt(f"{PACKS[0]}/info", raw(info(balancing="Active")), T0 + 60)
+    e.on_mqtt(f"{PACKS[0]}/spec_data", raw({"cell_voltages": [3.7] * 96}), T0 + 60)
+    assert e.packs[PACKS[0]].cells[0] == 4.01 and e.packs[PACKS[0]].cells_at == T0

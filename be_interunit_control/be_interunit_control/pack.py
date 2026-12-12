@@ -38,6 +38,11 @@ class Pack:
         self.has_multi = False  # it publishes /info_multi: an installation of several packs
         self.role_manual = False  # the role was set in the web UI: discovery leaves it alone
         self.profile_key = profiles.get(profile).key  # the battery type
+        # Every cell, from <topic>/spec_data (Battery-Emulator's "send all cell voltages", once a minute)
+        self.cells: list[float | None] = []
+        self.cells_balancing: list[bool] = []
+        self.cells_at: float | None = None
+        self.cells_soc: float | None = None
 
     @property
     def profile(self) -> Profile:
@@ -48,6 +53,37 @@ class Pack:
     def update_info(self, payload: dict[str, Any], now: float) -> None:
         self.raw = payload
         self.last_seen = now
+
+    def update_cells(self, payload: dict[str, Any], now: float) -> bool:
+        """Every cell voltage. Kept from before while the pack sleeps (its values are frozen then). A reading outside
+        the battery type's range, or one the BMS did not give, is None."""
+        volts = payload.get("cell_voltages")
+        if not isinstance(volts, list) or not volts or self.sleeping:
+            return False
+        prof = self.profile
+        cells: list[float | None] = []
+        for v in volts:
+            x = _num(v)
+            cells.append(x if x is not None and prof.cell_min_v <= x <= prof.cell_max_v else None)
+        if not any(c is not None for c in cells):
+            return False
+        flags = payload.get("cell_balancing")
+        self.cells = cells
+        self.cells_balancing = [bool(f) for f in flags][: len(cells)] if isinstance(flags, list) else []
+        self.cells_at = now
+        self.cells_soc = self.soc
+        return True
+
+    def cells_dict(self) -> dict[str, Any] | None:
+        if not self.cells:
+            return None
+        return {
+            "v": self.cells,
+            "balancing": self.cells_balancing,
+            "at": self.cells_at,
+            "soc": self.cells_soc,
+            "per_module": self.profile.cells_per_module,
+        }
 
     def update_status(self, text: str) -> None:
         self.lwt = text.strip().lower() or None

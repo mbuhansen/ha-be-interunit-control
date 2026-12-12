@@ -142,3 +142,9 @@ input[type="number"], input[type="text"], select {
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text-primary); color: var(--surface-1); padding: 10px 16px; border-radius: 8px; z-index: 30; max-width: 90vw; }
 .log td:first-child { white-space: nowrap; color: var(--text-secondary); }
 .log tr.warning td:last-child { color: var(--critical); }
+
+/* Cell monitor: the figures in three pairs a row, not one long column */
+.kv.cmstats { grid-template-columns: repeat(3, auto 1fr); gap: 4px 12px; }
+.kv.cmstats dd { text-align: left; }
+@media (max-width: 720px) { .kv.cmstats { grid-template-columns: auto 1fr; } }
+details summary { cursor: pointer; margin-top: 6px; }

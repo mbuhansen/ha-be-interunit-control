@@ -11,8 +11,8 @@ import aiomqtt
 _LOGGER = logging.getLogger(__name__)
 
 # One emulator publishes <host>/info, <host>/info_multi (several packs on one board), <host>/status (LWT, retained)
-# and <host>/events. The host part is the emulator's hostname, one level.
-TOPICS = ["+/info", "+/info_multi", "+/status", "+/events"]
+# <host>/events and, when "send all cell voltages" is on, <host>/spec_data. The host part is the hostname, one level.
+TOPICS = ["+/info", "+/info_multi", "+/status", "+/events", "+/spec_data"]
 
 
 class MqttLink:

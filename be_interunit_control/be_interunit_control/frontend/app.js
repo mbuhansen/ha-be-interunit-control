@@ -4,6 +4,10 @@
 // ---------- language ----------------------------------------------------------------------------------------
 const T = {
   da: {
+    monitor: "Cellemonitor", cm_none: "Ingen cellespændinger endnu. Slå \"send alle cellespændinger\" til i MQTT-indstillingerne i Battery-Emulator; de kommer én gang i minuttet.",
+    cm_frozen: "Pakken sover (balancerer) og sender ikke: de sidste rigtige værdier vises.", cm_soc_note: "Målt ved {0} % SoC: skævheden er mest retvisende over 90 %.",
+    cm_avg: "Gennemsnit", cm_high: "Højeste", cm_low: "Laveste", cm_sd: "Spredning", cm_measured: "Målt", cm_missing: "{0} celler uden måling", cm_cell: "Celle", cm_module: "modul",
+    cm_above: "Over gennemsnit", cm_below: "Under gennemsnit", cm_bal: "Balancerer", cm_table: "Vis som tabel", cm_dev: "Fra gennemsnit (mV)", cm_label: "Cellespændinger for {0}",
     overview: "Oversigt", cells: "Celler", balancing: "Balancering", settings: "Indstillinger", log: "Log",
     stored: "Lagret energi", online_cap: "Kapacitet online", missing: "Mangler", packs_out: "Pakker ude",
     none: "ingen", of_total: "af {0} kWh i alt", reserve: "reserve {0} kWh", compare: "Sammenlign: {0}",
@@ -37,6 +41,10 @@ const T = {
     sec: "sek", ago: "{0} siden", never: "aldrig", dir_charge: "opladning", dir_discharge: "afladning",
   },
   en: {
+    monitor: "Cell monitor", cm_none: "No cell voltages yet. Turn on \"send all cell voltages\" in Battery-Emulator's MQTT settings; they come once a minute.",
+    cm_frozen: "The pack is asleep (balancing) and does not send: the last real values are shown.", cm_soc_note: "Measured at {0} % SoC: the spread tells most above 90 %.",
+    cm_avg: "Average", cm_high: "Highest", cm_low: "Lowest", cm_sd: "Spread (SD)", cm_measured: "Measured", cm_missing: "{0} cells without a reading", cm_cell: "Cell", cm_module: "module",
+    cm_above: "Above average", cm_below: "Below average", cm_bal: "Balancing", cm_table: "Show as table", cm_dev: "From average (mV)", cm_label: "Cell voltages of {0}",
     overview: "Overview", cells: "Cells", balancing: "Balancing", settings: "Settings", log: "Log",
     stored: "Stored energy", online_cap: "Capacity online", missing: "Missing", packs_out: "Packs out",
     none: "none", of_total: "of {0} kWh in total", reserve: "reserve {0} kWh", compare: "Compare: {0}",
@@ -185,7 +193,7 @@ function renderConn() {
   $("#langbtn").onclick = () => { lang = lang === "da" ? "en" : "da"; localStorage.setItem("beic.lang", lang); document.documentElement.lang = lang; renderTabs(); renderConn(); render(true); };
 }
 
-const TABS = ["overview", "cells", "balancing", "settings", "log"];
+const TABS = ["overview", "cells", "monitor", "balancing", "settings", "log"];
 function renderTabs() {
   $("#tabs").innerHTML = TABS.map((k) => `<button role="tab" data-tab="${k}" aria-selected="${k === tab}">${t(k)}</button>`).join("");
   $("#tabs").querySelectorAll("button").forEach((b) => { b.onclick = () => { tab = b.dataset.tab; location.hash = tab; renderTabs(); render(true); }; });
@@ -197,7 +205,7 @@ function render(force) {
   if (tab === "settings" && !force && $("#view").dataset.tab === "settings") return;
   const view = $("#view");
   view.dataset.tab = tab;
-  const pages = { overview: pageOverview, cells: pageCells, balancing: pageBalancing, settings: pageSettings, log: pageLog };
+  const pages = { overview: pageOverview, cells: pageCells, monitor: pageMonitor, balancing: pageBalancing, settings: pageSettings, log: pageLog };
   (pages[tab] || pageOverview)(view, force);
 }
 
@@ -442,6 +450,107 @@ function dailyTable(p) {
   if (!d.length) return `<div class="empty">${t("no_data")}</div>`;
   return `<table><thead><tr><th>${t("time")}</th><th class="num">mV</th></tr></thead><tbody>
     ${d.map((x) => `<tr><td>${esc(x.date)}</td><td class="num">${num(x.mv, 0)}</td></tr>`).join("")}</tbody></table>`;
+}
+
+// ---------- cell monitor -------------------------------------------------------------------------------------
+// One card per pack, one bar per cell in cell order. The bar heights are drawn the way Battery-Emulator's own cell
+// monitor draws them: from the lowest cell - 20 mV up to the highest + 20 mV, so a few mV show. Above the pack's
+// average in one colour, below it in the other; the average is the dashed line.
+function pageMonitor(view) {
+  if (!S.packs.length) { view.innerHTML = `<div class="card empty">${t("no_data")}</div>`; return; }
+  const scrollY = window.scrollY;
+  const open = new Set([...view.querySelectorAll("details[data-pack][open]")].map((d) => d.dataset.pack));
+  view.innerHTML = S.packs.map((p) => monitorCard(p, open.has(p.topic))).join("");
+  S.packs.forEach((p) => { const el = view.querySelector(`.cellbars[data-pack="${CSS.escape(p.topic)}"]`); if (el) cellBars(el, p); });
+  window.scrollTo(0, scrollY);
+}
+
+function cellStats(c) {
+  const vals = c.v.map((v, i) => [i, v]).filter((x) => x[1] != null);
+  if (!vals.length) return null;
+  const avg = vals.reduce((a, x) => a + x[1], 0) / vals.length;
+  const lo = vals.reduce((a, x) => (x[1] < a[1] ? x : a));
+  const hi = vals.reduce((a, x) => (x[1] > a[1] ? x : a));
+  const sd = Math.sqrt(vals.reduce((a, x) => a + (x[1] - avg) ** 2, 0) / vals.length);
+  return { avg, lo, hi, sd, n: vals.length };
+}
+
+function monitorCard(p, open) {
+  const c = p.cells;
+  const head = `<div class="packhead"><div><h3>${esc(p.name)}</h3><span class="sub">${esc(p.profile_name || "")}</span></div>${badge(STATUS_TONE[p.status] || "", t("st_" + p.status))}</div>`;
+  if (!c || !c.v || !c.v.length) return `<div class="card">${head}<p class="notice">${t("cm_none")}</p></div>`;
+  const st = cellStats(c);
+  if (!st) return `<div class="card">${head}<p class="notice">${t("cm_none")}</p></div>`;
+  const mv = (v) => num(v * 1000, 0);
+  const notes = [];
+  if (p.sleeping) notes.push(`<p class="notice warn">${t("cm_frozen")}</p>`);
+  if (c.soc != null && c.soc < 90) notes.push(`<p class="sub">${esc(t("cm_soc_note", num(c.soc, 0)))}</p>`);
+  const flagged = (c.balancing || []).filter(Boolean).length;
+  const rows = c.v.map((v, i) => `<tr><td>${i + 1}</td><td class="num">${v != null ? num(v, 3) : "–"}</td><td class="num">${v != null ? (v >= st.avg ? "+" : "") + num((v - st.avg) * 1000, 1) : "–"}</td><td>${c.balancing && c.balancing[i] ? t("cm_bal") : ""}</td></tr>`).join("");
+  return `<div class="card">
+    ${head}
+    <dl class="kv cmstats">
+      <dt>${t("cm_avg")}</dt><dd>${num(st.avg, 3)} V</dd>
+      <dt>${t("cm_high")}</dt><dd>${num(st.hi[1], 3)} V <span class="sub">(${t("cm_cell")} ${st.hi[0] + 1})</span></dd>
+      <dt>${t("cm_low")}</dt><dd>${num(st.lo[1], 3)} V <span class="sub">(${t("cm_cell")} ${st.lo[0] + 1})</span></dd>
+      <dt>${t("delta")}</dt><dd>${mv(st.hi[1] - st.lo[1])} mV</dd>
+      <dt>${t("cm_sd")}</dt><dd>${num(st.sd * 1000, 1)} mV</dd>
+      <dt>${t("cm_measured")}</dt><dd>${fmtTime(c.at)} · ${c.soc != null ? num(c.soc, 0) + " %" : "–"}${st.n < c.v.length ? ` · ${esc(t("cm_missing", c.v.length - st.n))}` : ""}</dd>
+    </dl>
+    ${notes.join("")}
+    ${legend([{ name: t("cm_above"), color: "var(--series-2)", box: true }, { name: t("cm_below"), color: "var(--series-1)", box: true }, ...(flagged ? [{ name: t("cm_bal"), color: "var(--series-3)", box: true }] : [])])}
+    <div class="chart cellbars" data-pack="${esc(p.topic)}"></div>
+    <details data-pack="${esc(p.topic)}" ${open ? "open" : ""}><summary class="sub">${t("cm_table")}</summary>
+      <table><thead><tr><th>${t("cm_cell")}</th><th class="num">V</th><th class="num">${t("cm_dev")}</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    </details>
+  </div>`;
+}
+
+function cellBars(el, p) {
+  const c = p.cells, st = cellStats(c), n = c.v.length;
+  const W = 960, H = 240, m = { l: 48, r: 8, t: 12, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const y0 = st.lo[1] - 0.020, y1 = st.hi[1] + 0.020;  // as Battery-Emulator: lowest - 20 mV to highest + 20 mV
+  const Y = (v) => m.t + ih - ((v - y0) / (y1 - y0)) * ih;
+  const slot = iw / n, gap = slot > 6 ? 2 : 1, bw = Math.max(1, slot - gap), rad = Math.min(2, bw / 2);
+  const ticks = niceTicks(y0, y1, 4).filter((v) => v >= y0 && v <= y1);
+  let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(t("cm_label", p.name))}">`;
+  svg += `<g class="grid">${ticks.map((v) => `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/>`).join("")}</g>`;
+  svg += `<g class="axis">${ticks.map((v) => `<text x="${m.l - 6}" y="${Y(v) + 4}" text-anchor="end">${num(v, 3)}</text>`).join("")}`;
+  const per = c.per_module || 0, step = per || (n > 48 ? 12 : 8);
+  for (let i = 0; i < n; i += step) svg += `<text x="${m.l + (i + 0.5) * slot}" y="${H - 6}" text-anchor="middle">${i + 1}</text>`;
+  svg += "</g>";
+  if (per) for (let i = per; i < n; i += per) svg += `<line x1="${m.l + i * slot - gap / 2}" x2="${m.l + i * slot - gap / 2}" y1="${m.t}" y2="${m.t + ih}" stroke="var(--grid)" stroke-width="1"/>`;
+  const base = m.t + ih;
+  c.v.forEach((v, i) => {
+    if (v == null) return;
+    const x = m.l + i * slot + gap / 2, y = Y(v), h = Math.max(1, base - y);
+    // rounded top, square at the baseline
+    svg += `<path d="M${x},${base}V${y + rad}Q${x},${y} ${x + rad},${y}H${x + bw - rad}Q${x + bw},${y} ${x + bw},${y + rad}V${base}Z" fill="${v >= st.avg ? "var(--series-2)" : "var(--series-1)"}"/>`;
+    if (c.balancing && c.balancing[i]) svg += `<circle cx="${x + bw / 2}" cy="${Math.max(m.t - 4, y - 6)}" r="${Math.max(2, Math.min(4, bw / 2))}" fill="var(--series-3)"/>`;
+  });
+  svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(st.avg)}" y2="${Y(st.avg)}" stroke="var(--text-primary)" stroke-dasharray="4 4" stroke-width="1"/>`;
+  svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${base}" y2="${base}" stroke="var(--text-secondary)" stroke-width="1"/>`;
+  svg += `<rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent" class="hit"/></svg>`;
+  el.innerHTML = svg;
+  const svgEl = el.querySelector("svg"), hit = svgEl.querySelector(".hit"), tip = $("#tip");
+  const show = (ev) => {
+    const r = svgEl.getBoundingClientRect();
+    const i = Math.floor((((ev.clientX - r.left) / r.width) * W - m.l) / slot);
+    if (i < 0 || i >= n) { tip.hidden = true; return; }
+    const v = c.v[i];
+    tip.innerHTML = `<b>${t("cm_cell")} ${i + 1}${per ? ` <span class="sub">· ${t("cm_module")} ${Math.floor(i / per) + 1}</span>` : ""}</b>` +
+      `<div><span>${t("voltage")}</span><span>${v != null ? num(v, 3) + " V" : "–"}</span></div>` +
+      `<div><span>${t("cm_dev")}</span><span>${v != null ? (v >= st.avg ? "+" : "") + num((v - st.avg) * 1000, 1) + " mV" : "–"}</span></div>` +
+      (c.balancing && c.balancing[i] ? `<div><span>${t("cm_bal")}</span><span></span></div>` : "");
+    tip.hidden = false;
+    const tw = tip.offsetWidth;
+    tip.style.left = `${ev.clientX + 14 + tw > innerWidth ? ev.clientX - tw - 14 : ev.clientX + 14}px`;
+    tip.style.top = `${ev.clientY + 12}px`;
+  };
+  hit.addEventListener("pointermove", show);
+  hit.addEventListener("pointerdown", show);
+  hit.addEventListener("pointerleave", () => { tip.hidden = true; });
 }
 
 // ---------- balancing ----------------------------------------------------------------------------------------

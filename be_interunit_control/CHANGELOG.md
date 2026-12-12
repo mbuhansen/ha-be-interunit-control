@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- New page: cell monitor. One bar per cell for each pack from Battery-Emulator's `spec_data` ("send all cell
+  voltages"), drawn with the heights of its own cell monitor, coloured above and below the pack's average, with the
+  BMW i3's modules marked. Average, highest, lowest, delta and spread, and a table view. A sleeping pack keeps its
+  last real values.
+
 ## 0.4.1
 
 - A minimum SoC raised to hold the battery (or in the cold) no longer counts as the inverter's stop at its minimum.

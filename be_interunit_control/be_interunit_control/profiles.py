@@ -19,9 +19,10 @@ class Profile:
     rest_soc_key: str | None  # a voltage-based SoC the emulator publishes, trustworthy at rest
     balancing_command: bool  # it can be told to balance (STARTBALANCING / STOPBALANCING)
     sleeps_when_balancing: bool  # it sleeps while it balances and its values are frozen
+    cells_per_module: int = 0  # the cell monitor draws a line between modules (0: none)
 
     def to_dict(self) -> dict[str, object]:
-        return {"key": self.key, "name": self.name, "balancing_command": self.balancing_command}
+        return {"key": self.key, "name": self.name, "balancing_command": self.balancing_command, "cells_per_module": self.cells_per_module}
 
 
 PROFILES: dict[str, Profile] = {
@@ -39,6 +40,7 @@ PROFILES: dict[str, Profile] = {
             rest_soc_key="bmwi3_soc_havrla",
             balancing_command=True,
             sleeps_when_balancing=True,
+            cells_per_module=12,  # 94Ah: 8 modules of 12 cells
         ),
         Profile(
             key="nmc",

@@ -39,6 +39,11 @@ stop buttons. The watch and needed thresholds are the same for every type; for L
 - **Overview**: stored energy, capacity online and missing, the controller, and one card per pack.
 - **Cells**: highest and lowest cell voltage, cell delta and SoC for the last 6–48 hours. Grey areas are periods when
   the pack slept (balancing). Its values are frozen then and are not used. The dots are the daily delta near full.
+- **Cell monitor**: one bar per cell for each pack, drawn like Battery-Emulator's own cell monitor (from the lowest
+  cell − 20 mV to the highest + 20 mV), above the pack's average in one colour and below it in the other, with a line
+  between the 12-cell modules of a BMW i3. Average, highest and lowest cell, delta and spread on top; a table under
+  it. It needs "send all cell voltages" turned on in Battery-Emulator's MQTT settings (`<topic>/spec_data`, once a
+  minute). A BMW i3 does not send while it balances, so its last real values are shown, marked as frozen.
 - **Balancing**: the auto switch, the plan and its window over Predbat's price and SoC forecast, and the running
   session. Also the rejoin state, the need per pack with buttons, and the history.
 - **Settings**: thresholds and emulator roles.

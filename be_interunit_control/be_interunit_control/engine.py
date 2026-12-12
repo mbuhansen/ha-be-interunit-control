@@ -168,13 +168,18 @@ class Engine:
             else:
                 self._pending_lwt[host] = text
             return
-        if sub not in ("info", "info_multi", "events"):
+        if sub not in ("info", "info_multi", "events", "spec_data"):
             return
         try:
             data = json.loads(text) if text else None
         except ValueError:
             return
         if not isinstance(data, dict):
+            return
+        if sub == "spec_data":
+            pack = self.packs.get(host)
+            if pack is not None and pack.role == "pack":
+                pack.update_cells(data, now)
             return
         if sub == "events":
             if host in self.packs and self.packs[host].role != "ignore":
@@ -942,6 +947,7 @@ class Engine:
                     "balancing_log": model.balancing_log[-10:],
                     "recommended_hours": model.recommended_hours(model.last_delta),
                     "voltage_gap": self.voltage_gap(pack, now),
+                    "cells": pack.cells_dict(),
                 }
             )
             packs.append(d)
