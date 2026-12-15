@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1
+
+- The page asks for `app.js` and `style.css` with a hash of the file (`?v=…`), so a browser loads the new ones after
+  an update. Before, a browser could keep the old files: Ctrl+F5 reloads Home Assistant's page, not the add-on's
+  frame, so a new button (like **All** on Cells) did not show.
+
 ## 0.10.0
 
 - Cells: **All** shows every pack in one chart each for SoC, highest cell and delta, to compare them and find the

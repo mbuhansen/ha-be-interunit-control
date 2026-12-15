@@ -5,6 +5,7 @@ Inside the add-on only Home Assistant may talk to it: requests from the Supervis
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import json
 import logging
@@ -39,6 +40,17 @@ async def guard(request: web.Request, handler):  # type: ignore[no-untyped-def]
     return await handler(request)
 
 
+def index_html() -> str:
+    """index.html with ?v=<a hash of the file> on app.js and style.css. The page itself is sent with no-cache, so a
+    browser sees the new address after an update and fetches the files again, also inside the ingress frame, where a
+    reload of Home Assistant's own page (Ctrl+F5) does not reach them."""
+    html = (FRONTEND / "index.html").read_text(encoding="utf-8")
+    for name in ("app.js", "style.css"):
+        digest = hashlib.sha1((FRONTEND / name).read_bytes()).hexdigest()[:10]
+        html = html.replace(f'"static/{name}"', f'"static/{name}?v={digest}"')
+    return html
+
+
 def _json(data: Any, status: int = 200) -> web.Response:
     return web.json_response(data, status=status, dumps=lambda d: json.dumps(d, default=str))
 
@@ -48,8 +60,10 @@ def make_app(engine: Engine) -> web.Application:
     sockets: set[web.WebSocketResponse] = set()
     background: set[asyncio.Future] = set()
 
+    page = index_html()  # the files do not change while the add-on runs
+
     async def index(_: web.Request) -> web.StreamResponse:
-        return web.FileResponse(FRONTEND / "index.html", headers={"Cache-Control": "no-cache"})
+        return web.Response(text=page, content_type="text/html", headers={"Cache-Control": "no-cache"})
 
     async def state(_: web.Request) -> web.Response:
         return _json(engine.snapshot())
