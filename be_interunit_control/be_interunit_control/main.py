@@ -43,8 +43,9 @@ async def main() -> None:
             engine.ha_get = ha.get_state
             engine.notifier = ha.notify
             engine.ha_call = ha.call
+            engine.ha_service = ha.call_response
         else:
-            _LOGGER.warning("No Home Assistant API (set HA_URL and HA_TOKEN): no Predbat forecast, no notifications")
+            _LOGGER.warning("No Home Assistant API (set HA_URL and HA_TOKEN): no price forecast, no notifications")
 
         broker = await mqtt_settings(session)
         tasks: list[asyncio.Task] = []

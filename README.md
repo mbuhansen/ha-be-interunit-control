@@ -58,8 +58,14 @@ Status: first version, not yet run live.
 - **Balancing need**: the cell delta measured near full (SoC > 90 %, current < 5 A, median over 10 minutes, once a
   day). *Watch* at 10 mV, *needed* at 15 mV (2 of the last 3), or after 90 days.
 - **Balancing window**: at least 12 hours (12–24) in which the other packs cover everything Predbat expects to take
-  out, with 20 % margin. Windows with fewer expensive half hours (above the 24-hour median + 10 %) and ending before an
-  evening discharge are preferred. The pack must be at 95 % or more. Only one pack balances at a time.
+  out, with 20 % margin. The prices come from Open Spot Forecast's `get_forecast` action (7 days; Predbat's rates
+  if it gives nothing). The whole week is searched, because weekends are usually cheapest: the plan goes to the
+  earliest window whose mean price is no more than 30 øre/kWh above the cheapest. Among those of that day, windows with
+  fewer expensive half hours (above the 24-hour median + 10 %) and ending before an evening discharge are preferred.
+  A pack that *needs* it is balanced within 7 days of first needing it, one on *watch* within 14 days. A window past
+  Predbat's 48-hour forecast of the stored energy is provisional (estimated from the same clock time in that
+  forecast) until the forecast reaches it, and is never started. The pack must be at 95 % or more.
+  Only one pack balances at a time.
 - **Rejoin assist**: the controller emulator joins packs itself (from a 1.8 V gap it runs a pre-join and discharges the
   highest pack down to 0.5 V), but it cannot change which pack is the main pack. When the DC bus is empty, as after
   its start-up, the controller closes the highest pack first. The assist uses that, and only while the system

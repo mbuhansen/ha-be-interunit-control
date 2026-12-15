@@ -144,7 +144,7 @@ def test_auto_off_never_starts_a_balancing(tmp_path):
     rates = [(start + timedelta(minutes=30 * i), 200.0) for i in range(80)]
     soc = [(start + timedelta(minutes=5 * i), 46.0) for i in range(480)]
     e.forecast = Forecast(rates, soc, 46.4)
-    e.forecast_at = T0
+    e.forecast_at = e.forecast_read_at = T0
     feed(e, T0, **{PACKS[0]: {"soc": 97}})
     drain(e, T0)
     assert e.plan and e.plan["window"] is not None
@@ -153,6 +153,98 @@ def test_auto_off_never_starts_a_balancing(tmp_path):
     e.settings.auto_balancing = True
     drain(e, T0 + 40)
     assert (PACKS[0], "STARTBALANCING", "1") in sent.commands()
+
+
+def test_a_provisional_window_is_never_started_and_the_deadline_is_kept(tmp_path):
+    e, sent = setup(tmp_path)
+    e.settings.auto_balancing = True
+    m = e.models[PACKS[0]]
+    m.delta_daily = [{"date": "a", "mv": 20, "t": T0}, {"date": "b", "mv": 22, "t": T0}]
+    now = datetime.fromtimestamp(T0).astimezone()
+    start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    rates = [(start + timedelta(minutes=30 * i), 200.0) for i in range(80)]
+    # Predbat's forecast of the stored energy ends 6 h from now: a window starting now is estimated a day back
+    soc = [(start - timedelta(hours=30) + timedelta(minutes=5 * i), 46.0) for i in range(37 * 12)]
+    e.forecast = Forecast(rates, soc, 46.4)
+    e.forecast_at = e.forecast_read_at = T0
+    feed(e, T0, **{PACKS[0]: {"soc": 97}})
+    drain(e, T0)
+    assert e.plan["window"]["provisional"]
+    assert sent.items == []
+    assert e.plan["deadline"] == e.needed_since[PACKS[0]] + 7 * 86400
+    e.save()
+    assert Engine(Store(tmp_path), now=T0).needed_since == e.needed_since
+
+
+def test_the_deadline_holds_while_the_need_flaps_and_a_stale_forecast_is_not_planned_on(tmp_path):
+    e, _ = setup(tmp_path)
+    m = e.models[PACKS[0]]
+    m.delta_daily = [{"date": "a", "mv": 20, "t": T0}, {"date": "b", "mv": 22, "t": T0}]
+    now = datetime.fromtimestamp(T0).astimezone()
+    start = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    e.forecast = Forecast([(start + timedelta(minutes=30 * i), 200.0) for i in range(80)],
+                          [(start + timedelta(minutes=5 * i), 46.0) for i in range(480)], 46.4)
+    e.forecast_at = e.forecast_read_at = T0
+    run(e, T0)
+    since = e.needed_since[PACKS[0]]
+    m.delta_daily.append({"date": "c", "mv": 12, "t": T0})  # 2 of the last 3 >= 10 only: watch
+    m.delta_daily.append({"date": "d", "mv": 12, "t": T0})
+    run(e, T0 + 60)
+    assert e.needed_since[PACKS[0]] == since  # kept while it is watch
+    m.delta_daily.append({"date": "e", "mv": 3, "t": T0})
+    m.delta_daily.append({"date": "f", "mv": 3, "t": T0})
+    m.delta_daily.append({"date": "g", "mv": 3, "t": T0})
+    run(e, T0 + 120)
+    assert PACKS[0] not in e.needed_since  # ok: forgotten
+    m.delta_daily += [{"date": "h", "mv": 20, "t": T0}, {"date": "i", "mv": 22, "t": T0}]
+    run(e, T0 + 2400)  # the forecast was read 40 minutes ago
+    assert e.plan["window"] is None and "older" in e.plan["reason"]
+
+
+def test_a_watch_pack_gets_a_deadline_and_needed_takes_the_earlier_one(tmp_path):
+    e, _ = setup(tmp_path)
+    m = e.models[PACKS[0]]
+    m.delta_daily = [{"date": "a", "mv": 12, "t": T0}, {"date": "b", "mv": 12, "t": T0}]  # watch
+    run(e, T0)
+    assert e.deadline(PACKS[0], "watch") == T0 + 14 * 86400
+    m.delta_daily += [{"date": "c", "mv": 20, "t": T0}, {"date": "d", "mv": 22, "t": T0}]  # needed 10 days later
+    run(e, T0 + 10 * 86400)
+    assert e.deadline(PACKS[0], "needed") == T0 + 14 * 86400  # the watch deadline comes first
+    e.save()
+    assert Engine(Store(tmp_path), now=T0).watch_since == e.watch_since
+
+
+def test_prices_come_from_the_service_and_fall_back_to_predbat(tmp_path):
+    e, _ = setup(tmp_path)
+    now = datetime.fromtimestamp(T0).astimezone().replace(minute=0, second=0, microsecond=0)
+    soc_state = {"attributes": {"soc_max": 46.4, "results": {(now + timedelta(minutes=5 * i)).isoformat(): 40 for i in range(20)}}}
+    predbat = {"attributes": {"results": {(now + timedelta(minutes=30 * i)).isoformat(): 180 for i in range(20)}}}
+    answer = {"unit": "DKK/kWh", "forecast": [
+        {"start": (now + timedelta(hours=i)).isoformat(), "end": (now + timedelta(hours=i + 1)).isoformat(), "price": 1.5}
+        for i in range(30)
+    ]}
+    calls = []
+
+    async def get(entity):
+        return soc_state if entity == e.settings.predbat_soc_entity else predbat
+
+    async def service(domain, name, data):
+        calls.append((domain, name, data))
+        return answer
+
+    e.ha_get, e.ha_service = get, service
+    asyncio.run(e._refresh_forecast(T0 + 1000))
+    assert calls[0][:2] == ("open_spot_forecast", "get_forecast") and calls[0][2]["include_known"]
+    assert e.forecast.price_source == "open_spot_forecast.get_forecast"
+    assert e.forecast.rates[0][1] == 150.0
+    assert e.forecast.rates_end == now + timedelta(hours=30)
+    assert e.forecast_error is None
+
+    answer = None
+    asyncio.run(e._refresh_forecast(T0 + 2000))
+    assert e.forecast.price_source == "predbat"
+    assert e.forecast.rates[0][1] == 180
+    assert "Predbat" in e.forecast_error
 
 
 def test_state_survives_a_restart(tmp_path):

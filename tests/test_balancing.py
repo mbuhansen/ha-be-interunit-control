@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
-from be_interunit_control.balancing import Forecast, find_window, parse_series
+from be_interunit_control.balancing import Forecast, find_window, parse_open_spot, parse_series
 from be_interunit_control.settings import Settings
 
 TZ = timezone(timedelta(hours=1))
@@ -64,3 +64,83 @@ def test_no_window_without_prices_for_the_whole_window():
     f = Forecast(day_prices(NOW - timedelta(hours=1), hours=6), flat_soc(NOW, 46.0), 46.4)
     w, reason = find_window(f, NOW, 15.0, 46.0, 2.3, s)
     assert w is None
+
+
+# NOW is Saturday 12 December 2026, 22:10. A week of prices from Monday 14 December: weekdays dearer.
+MONDAY = datetime(2026, 12, 14, 0, 0, tzinfo=TZ)
+
+
+def week_prices(weekday_extra: float, days: int = 8) -> list[tuple[datetime, float]]:
+    out = []
+    t = MONDAY
+    while t < MONDAY + timedelta(days=days):
+        h = t.hour
+        price = 300.0 if 17 <= h < 21 else (150.0 if h < 7 else 200.0)
+        out.append((t, price + (weekday_extra if t.weekday() < 5 else 0.0)))
+        t += timedelta(hours=1)
+    return out
+
+
+def test_parse_open_spot_converts_kroner_to_ore_and_keeps_the_end():
+    rates, end = parse_open_spot(
+        {
+            "unit": "DKK/kWh",
+            "forecast": [
+                {"start": "2026-12-15T01:00:00+01:00", "end": "2026-12-15T02:00:00+01:00", "price": 1.554},
+                {"start": "2026-12-15T00:00:00+01:00", "end": "2026-12-15T01:00:00+01:00", "price": 1.541},
+                {"start": "bad", "end": "x", "price": 1},
+            ],
+        }
+    )
+    assert [round(v, 1) for _, v in rates] == [154.1, 155.4]
+    assert end == datetime(2026, 12, 15, 2, 0, tzinfo=TZ)
+    assert parse_open_spot(None) == ([], None)
+    entry = {"start": "2026-12-15T00:00:00+01:00", "end": "2026-12-15T01:00:00+01:00", "price": 1541}
+    rates, _ = parse_open_spot({"unit": "DKK/MWh", "forecast": [entry]})
+    assert round(rates[0][1], 6) == 154.1
+    assert parse_open_spot({"unit": "EUR/kWh", "forecast": [entry]}) == ([], None)  # refused: Predbat's rates instead
+
+
+def test_the_weekend_is_waited_for_when_clearly_cheaper():
+    s = Settings()
+    now = datetime(2026, 12, 14, 8, 10, tzinfo=TZ)  # Monday morning
+    f = Forecast(week_prices(80.0), flat_soc(now, 46.0), 46.4, MONDAY + timedelta(days=8), "open_spot")
+    w, reason = find_window(f, now, 15.0, 46.0, 2.3, s)
+    assert w is not None, reason
+    assert w.start.weekday() >= 5  # Saturday or Sunday
+    assert w.provisional  # past Predbat's 48 hours: estimated from the same clock time
+    assert w.to_dict()["others_kwh"] is not None
+
+
+def test_a_far_window_is_estimated_from_the_same_clock_time():
+    """Full only from 12 to 24 each day: a cheap weekend night window must not win only because it lies far ahead."""
+    s = Settings()
+    now = datetime(2026, 12, 14, 8, 10, tzinfo=TZ)
+    soc = [(now + timedelta(minutes=5 * i), 46.0 if (now + timedelta(minutes=5 * i)).hour >= 12 else 35.0)
+           for i in range(48 * 12)]
+    prices = [(t, v - (60.0 if t.weekday() >= 5 and t.hour < 12 else 0.0)) for t, v in week_prices(0.0)]
+    f = Forecast(prices, soc, 46.4, MONDAY + timedelta(days=8), "open_spot")
+    w, reason = find_window(f, now, 15.0, 46.0, 2.3, s)
+    assert w is not None, reason
+    assert w.start.hour >= 12  # never a night start, near or far
+
+
+def test_a_small_saving_is_not_waited_for():
+    s = Settings()
+    now = datetime(2026, 12, 14, 8, 10, tzinfo=TZ)
+    f = Forecast(week_prices(10.0), flat_soc(now, 46.0), 46.4, MONDAY + timedelta(days=8), "open_spot")
+    w, reason = find_window(f, now, 15.0, 46.0, 2.3, s)
+    assert w is not None, reason
+    assert w.start < now + timedelta(hours=24)
+    assert not w.provisional
+
+
+def test_a_needed_pack_keeps_its_deadline_but_never_closer_than_a_day():
+    s = Settings()
+    now = datetime(2026, 12, 14, 8, 10, tzinfo=TZ)
+    f = Forecast(week_prices(80.0), flat_soc(now, 46.0), 46.4, MONDAY + timedelta(days=8), "open_spot")
+    deadline = now + timedelta(days=3)
+    w, _ = find_window(f, now, 15.0, 46.0, 2.3, s, deadline=deadline)
+    assert w is not None and w.end <= deadline
+    w, _ = find_window(f, now, 15.0, 46.0, 2.3, s, deadline=now - timedelta(days=1))  # passed
+    assert w is not None and w.start <= now + timedelta(hours=24)

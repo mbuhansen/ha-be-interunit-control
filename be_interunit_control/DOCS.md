@@ -8,7 +8,9 @@ stored energy. It also shows when a pack needs balancing and picks a window for 
 - Every emulator (packs and controller) must publish to one MQTT broker. The Mosquitto broker add-on is found on its
   own; for another broker, fill in `mqtt_host`, `mqtt_port`, `mqtt_user` and `mqtt_password` in the add-on's
   configuration.
-- Predbat is optional. The balancing window uses `predbat.rates` and `predbat.soc_kw_best`.
+- Predbat is optional. The balancing window uses the prices from the Open Spot Forecast integration (its
+  `open_spot_forecast.get_forecast` action, 7 days ahead; `predbat.rates` when it gives nothing) and Predbat's
+  forecast of the stored energy, `predbat.soc_kw_best`.
 
 ## First start
 
@@ -44,8 +46,11 @@ stop buttons. The watch and needed thresholds are the same for every type; for L
   between the 12-cell modules of a BMW i3. Average, highest and lowest cell, delta and spread on top; a table under
   it. It needs "send all cell voltages" turned on in Battery-Emulator's MQTT settings (`<topic>/spec_data`, once a
   minute). A BMW i3 does not send while it balances, so its last real values are shown, marked as frozen.
-- **Balancing**: the auto switch, the plan and its window over Predbat's price and SoC forecast, and the running
-  session. Also the rejoin state, the need per pack with buttons, and the history.
+- **Balancing**: the auto switch, the plan and its window over the price forecast and Predbat's SoC forecast, and
+  the running session. A window can be days ahead (prices are usually lowest at the weekend); one past Predbat's
+  forecast of the stored energy (48 hours) is marked provisional: its stored energy is estimated from the same clock
+  time in the forecast (≈) until the forecast reaches it, and it is never started. The plan shows its deadline.
+  Also the rejoin state, the need per pack with buttons, and the history.
 - **Settings**: thresholds and emulator roles.
 
 ### How fast a balancing works
@@ -70,6 +75,10 @@ The drop per hour is (start − end) / hours. It is kept in the balancing histor
 
 It is off by default. When off, the pilot only shows the plan and logs "would start". When on, the pilot does this:
 
+- It plans over the whole price forecast (7 days): a later window, often at the weekend, is waited for only when its
+  mean price is at least 30 øre/kWh below the earliest good one. A pack that is *needed* is balanced within 7 days
+  of first needing it, one on *watch* within 14 days of first watch; past that day, the best window of the next 24
+  hours. The numbers are under **Settings → Balancing window**.
 - It starts a balancing when the window opens and the pack is at least 95 % full.
 - It stops the balancing after the set hours (12 by default).
 - It stops early when the hour is expensive and the stored energy is down to the inverter's minimum.

@@ -22,7 +22,9 @@ const T = {
     need_ok: "OK", need_watch: "Hold øje", need_needed: "Nødvendig",
     start_bal: "Start balancering", stop_bal: "Stop balancering", rejoin: "Hjælp ind-kobling", abort: "Afbryd alt",
     auto: "Automatisk balancering", auto_hint: "Fra: pilot'en anbefaler og logger kun, hvad den ville gøre.",
-    plan: "Plan", no_plan: "Ingen pakke har brug for balancering.", window: "Vindue", no_window: "Intet egnet vindue de næste 24 t.",
+    plan: "Plan", no_plan: "Ingen pakke har brug for balancering.", window: "Vindue", no_window: "Intet egnet vindue i prognosen.",
+    provisional: "Foreløbigt: ligger efter Predbats prognose for lagret energi. Batteriets tilstand er skønnet ud fra samme klokkeslæt i prognosen (≈). Det tjekkes for alvor, når prognosen når frem.",
+    mean_price: "Gennemsnitspris", deadline: "Senest", price_src: "Priser: {0}",
     would_start: "Vinduet er åbent – ville starte nu (auto er fra).", blocked: "Blokeret: {0}",
     session: "Igangværende balancering", no_session: "Ingen pakke balancerer.", started: "Startet", planned_end: "Planlagt slut",
     by: "Startet af", rejoin_state: "Ind-kobling", phase: "Fase", direction: "Retning", isolated: "Isoleret",
@@ -40,7 +42,7 @@ const T = {
     time: "Tid", level: "Niveau", message: "Besked", pack: "Pakke", queue: "Kommandokø", disconnected: "Ingen forbindelse til add-on'en",
     mqtt_down: "MQTT afbrudt", live: "Live", confirm_start: "Start balancering af {0} i {1} timer?",
     confirm_abort: "Stop balancering/ind-kobling og slip alle pakker fri (RESUME)?", confirm_rejoin: "Gør pakken med højeste spænding til hovedpakke? Controlleren får Pause charge/discharge, efter 5 s Open Contactors (STOP, alle kontaktorer åbnes), og når der ikke løber strøm, Resume charge/discharge: controlleren lukker den højeste ind først, de andre kommer ind via pre-join.",
-    controller_info: "Controller", forecast_err: "Predbat-prognose: {0}", range: "Periode", h6: "6 t", h24: "24 t", h48: "48 t",
+    controller_info: "Controller", forecast_err: "Prognose: {0}", range: "Periode", h6: "6 t", h24: "24 t", h48: "48 t",
     sec: "sek", ago: "{0} siden", never: "aldrig", dir_charge: "opladning", dir_discharge: "afladning",
   },
   en: {
@@ -62,7 +64,9 @@ const T = {
     need_ok: "OK", need_watch: "Watch", need_needed: "Needed",
     start_bal: "Start balancing", stop_bal: "Stop balancing", rejoin: "Rejoin assist", abort: "Abort all",
     auto: "Automatic balancing", auto_hint: "Off: the pilot only recommends and logs what it would do.",
-    plan: "Plan", no_plan: "No pack needs balancing.", window: "Window", no_window: "No suitable window in the next 24 h.",
+    plan: "Plan", no_plan: "No pack needs balancing.", window: "Window", no_window: "No suitable window in the forecast.",
+    provisional: "Provisional: past Predbat's forecast of the stored energy. The battery's state is estimated from the same clock time in the forecast (≈). It is checked for real once the forecast reaches it.",
+    mean_price: "Mean price", deadline: "Deadline", price_src: "Prices: {0}",
     would_start: "The window is open – would start now (auto is off).", blocked: "Blocked: {0}",
     session: "Balancing in progress", no_session: "No pack is balancing.", started: "Started", planned_end: "Planned end",
     by: "Started by", rejoin_state: "Rejoin", phase: "Phase", direction: "Direction", isolated: "Isolated",
@@ -80,7 +84,7 @@ const T = {
     time: "Time", level: "Level", message: "Message", pack: "Pack", queue: "Command queue", disconnected: "No connection to the add-on",
     mqtt_down: "MQTT disconnected", live: "Live", confirm_start: "Start balancing {0} for {1} hours?",
     confirm_abort: "Stop balancing/rejoin and let every pack in again (RESUME)?", confirm_rejoin: "Make the pack with the highest voltage the main pack? The controller gets Pause charge/discharge, after 5 s Open Contactors (STOP, every contactor opens), and once no current flows, Resume charge/discharge: the controller closes the highest pack first, the others come in by pre-join.",
-    controller_info: "Controller", forecast_err: "Predbat forecast: {0}", range: "Range", h6: "6 h", h24: "24 h", h48: "48 h",
+    controller_info: "Controller", forecast_err: "Forecast: {0}", range: "Range", h6: "6 h", h24: "24 h", h48: "48 h",
     sec: "s", ago: "{0} ago", never: "never", dir_charge: "charging", dir_discharge: "discharging",
   },
 };
@@ -105,6 +109,10 @@ const SETTING_GROUPS = [
     ["start_soc", "%", { da: "Pakken skal være mindst", en: "The pack must be at least" }],
     ["price_margin", "", { da: "Dyr over median × (1 + margin)", en: "Expensive above median × (1 + margin)" }],
     ["energy_margin", "", { da: "Energimargin for de andre pakker", en: "Energy margin for the other packs" }],
+    ["plan_days", { da: "dage", en: "days" }, { da: "Søg billigste vindue frem", en: "Search the cheapest window ahead" }],
+    ["defer_margin", { da: "øre/kWh", en: "øre/kWh" }, { da: "Vent kun hvis senere vindue er billigere med", en: "Wait only if a later window is cheaper by" }],
+    ["needed_within_days", { da: "dage", en: "days" }, { da: "Nødvendig: balancér senest efter", en: "Needed: balance within" }],
+    ["watch_within_days", { da: "dage", en: "days" }, { da: "Hold øje: balancér senest efter", en: "Watch: balance within" }],
   ]],
   ["g_energy", [
     ["inverter_max_soc", "%", { da: "Inverterens maksimum SoC (fuld)", en: "Inverter maximum SoC (full)" }],
@@ -118,7 +126,9 @@ const SETTING_GROUPS = [
     ["charge_rate_entity", "", { da: "Inverterens ladeeffekt (entity)", en: "Inverter charge rate (entity)" }],
   ]],
   ["g_sources", [
-    ["predbat_rates_entity", "", { da: "Predbat priser", en: "Predbat rates" }],
+    ["price_service", "", { da: "Pris-service (7 dage)", en: "Price service (7 days)" }],
+    ["price_entry_id", "", { da: "Open Spot Forecast entry-id (kun ved flere regioner)", en: "Open Spot Forecast entry id (only with several regions)" }],
+    ["predbat_rates_entity", "", { da: "Predbat priser (reserve)", en: "Predbat rates (fallback)" }],
     ["predbat_soc_entity", "", { da: "Predbat SoC-prognose", en: "Predbat SoC forecast" }],
     ["compare_entity", "", { da: "Sammenlign med (valgfri)", en: "Compare with (optional)" }],
     ["inverter_power_entity", "", { da: "Inverterens batterieffekt (valgfri)", en: "Inverter battery power (optional)" }],
@@ -135,6 +145,12 @@ const fmtTime = (ts, withDate = true) => {
   const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts);
   const opts = withDate ? { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" };
   return d.toLocaleString(lang === "da" ? "da-DK" : "en-GB", opts);
+};
+// With the weekday: a plan can be days ahead
+const fmtDay = (ts) => {
+  if (!ts) return "–";
+  const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts);
+  return d.toLocaleString(lang === "da" ? "da-DK" : "en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 };
 const ago = (ts) => {
   if (!ts) return t("never");
@@ -606,12 +622,15 @@ function pageBalancing(view) {
           <div class="packhead"><h3>${esc(plan.name)}</h3>${badge(NEED_TONE[plan.level] || "", t("need_" + plan.level))}</div>
           <p class="sub">${esc(plan.reason || "")}</p>
           ${w ? `<dl class="kv">
-            <dt>${t("window")}</dt><dd>${fmtTime(w.start)} – ${fmtTime(w.end, false)}</dd>
+            <dt>${t("window")}</dt><dd>${fmtDay(w.start)} – ${fmtTime(w.end, new Date(w.end).toDateString() !== new Date(w.start).toDateString())}</dd>
+            <dt>${t("mean_price")}</dt><dd>${num(w.mean_price, 1)} øre</dd>
             <dt>${t("expensive_slots")}</dt><dd>${w.expensive_slots}</dd>
             <dt>${t("threshold")}</dt><dd>${num(w.threshold, 1)} øre</dd>
-            <dt>${t("drop")}</dt><dd>${num(w.drop_kwh, 1)} kWh</dd>
-            <dt>${t("others")}</dt><dd>${num(w.others_kwh, 1)} kWh</dd>
-            <dt>${t("ends_before")}</dt><dd>${w.ends_before_discharge ? t("yes") : t("no")}</dd></dl>` : `<p>${t("no_window")}</p>`}
+            <dt>${t("drop")}</dt><dd>${w.provisional ? "≈ " : ""}${num(w.drop_kwh, 1)} kWh</dd>
+            <dt>${t("others")}</dt><dd>${w.provisional ? "≈ " : ""}${num(w.others_kwh, 1)} kWh</dd>
+            <dt>${t("ends_before")}</dt><dd>${w.ends_before_discharge ? t("yes") : t("no")}</dd></dl>
+            ${w.provisional ? `<p class="notice">${t("provisional")}</p>` : ""}` : `<p>${t("no_window")}</p>`}
+          ${plan.deadline ? `<dl class="kv"><dt>${t("deadline")}</dt><dd>${fmtDay(plan.deadline)}</dd></dl>` : ""}
           ${plan.would_start ? `<p class="notice">${t("would_start")}</p>` : ""}
           ${plan.blocked ? `<p class="notice warn">${esc(t("blocked", plan.blocked))}</p>` : ""}`}
       </div>
@@ -637,7 +656,7 @@ function pageBalancing(view) {
     </div>
     <div class="card">
       ${fc && fc.error ? `<p class="notice warn">${esc(t("forecast_err", fc.error))}</p>` : ""}
-      <p class="charttitle">${t("price")}</p>
+      <p class="charttitle">${t("price")}${fc && fc.price_source ? ` <span class="sub">· ${esc(t("price_src", fc.price_source))}</span>` : ""}</p>
       ${legend([{ name: t("price"), color: "var(--series-1)" }, { name: t("window"), color: "var(--band-window)", box: true }])}
       <div class="chart" id="c-price"></div>
       <p class="charttitle">${t("soc_fc")}</p>
@@ -674,9 +693,12 @@ function pageBalancing(view) {
     if (!ok) e.target.checked = !e.target.checked;
   };
   if (fc && fc.rates && fc.rates.length) {
-    const x0 = S.now - 3600, x1 = S.now + 30 * 3600;
+    // Out to the planned window, which can be days ahead
+    const x0 = S.now - 3600, x1 = Math.max(S.now + 30 * 3600, w ? Date.parse(w.end) / 1000 + 6 * 3600 : 0);
     const bands = w ? [{ from: Date.parse(w.start) / 1000, to: Date.parse(w.end) / 1000, fill: "var(--band-window)", label: `${t("window")}: ${plan.name}` }] : [];
-    lineChart($("#c-price"), { x0, x1, bands, unit: "øre", yDec: 0, tipDec: 1, gap: 3700, step: true, stepEnd: 1800, label: t("price"),
+    const lastRate = fc.rates[fc.rates.length - 1][0];
+    const stepEnd = fc.rates_end && fc.rates_end > lastRate ? Math.min(3600, fc.rates_end - lastRate) : 1800;
+    lineChart($("#c-price"), { x0, x1, bands, unit: "øre", yDec: 0, tipDec: 1, gap: 3700, step: true, stepEnd, label: t("price"),
       hlines: w ? [{ v: w.threshold, label: `${t("threshold")} ${num(w.threshold, 0)}` }] : [],
       series: [{ name: t("price"), color: "var(--series-1)", points: fc.rates, step: true }] });
     lineChart($("#c-soc"), { x0, x1, bands, unit: "kWh", yDec: 0, tipDec: 1, yMin: 0, gap: 3700, height: 160, label: t("soc_fc"),

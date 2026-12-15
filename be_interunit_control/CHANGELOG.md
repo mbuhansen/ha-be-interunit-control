@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.0
+
+- Prices from the Open Spot Forecast integration's `open_spot_forecast.get_forecast` action: the confirmed prices
+  and then the 7-day forecast, hourly. Predbat's `predbat.rates` is the fallback, shown as such. Predbat's
+  `soc_kw_best` is still the forecast of the stored energy.
+- The balancing window is searched over the whole week, as weekends are usually cheapest: the plan goes to the
+  earliest window whose mean price is no more than 30 øre/kWh above the cheapest (`defer_margin`), within
+  `plan_days` (7). A pack that needs it is balanced within `needed_within_days` (7) of first needing it, one on
+  watch within `watch_within_days` (14) of first watch; the deadlines hold while the need flaps between the two.
+- A window past Predbat's 48-hour forecast of the stored energy is provisional: its stored energy is estimated from
+  the same clock time a day or more earlier in the forecast, so a cheap night far ahead does not win while the
+  battery is only full in the afternoon. It is never started, and gets the real check once the forecast reaches it.
+- An empty or stale forecast (not read for 30 minutes) is shown and not planned or started on. Prices in an unknown
+  unit are refused (Predbat's rates instead).
+- The plan shows the weekday, the mean price and the deadline (also an attribute of
+  `sensor.be_interunit_control_next_balancing`).
+
 ## 0.8.1
 
 - Overview: the controller check is now its own remaining energy (`remaining_capacity_real`, the sum of the

@@ -16,7 +16,7 @@ from statistics import median
 from typing import Any, Awaitable, Callable
 
 from . import VERSION
-from .balancing import Forecast, check_window, find_window, parse_series, price_threshold
+from .balancing import Forecast, check_window, find_window, parse_open_spot, parse_series, price_threshold
 from .model import PackModel
 from .pack import Pack
 from .profiles import PROFILES
@@ -42,6 +42,8 @@ HISTORY_KEPT = 48 * 60
 EVENTS_KEPT = 200
 SAVE_EVERY_S = 60.0
 FORECAST_EVERY_S = 300.0
+PLAN_EVERY_S = 60.0  # the balancing window is searched again this often (a week of half hours)
+FORECAST_MAX_AGE_S = 1800.0  # an older forecast (the reads keep failing) is not planned or started on
 COMPARE_EVERY_S = 60.0
 STOP_IDLE_W = 150.0  # the inverter stopped at its maximum or minimum: the controller's power within this
 STOP_HOLD_S = 120.0  # for this long
@@ -97,6 +99,13 @@ class Engine:
         self.held: dict[str, dict[str, Any]] = dict(state.get("held") or {})
         self.urgent = False  # save at the end of this tick
         self.session_ended: dict[str, float] = dict(state.get("session_ended") or {})
+        # When each pack first came to watch / needed: its deadline is this + watch_within_days / needed_within_days
+        self.watch_since: dict[str, float] = {
+            k: float(v) for k, v in (state.get("watch_since") or {}).items() if isinstance(v, (int, float))
+        }
+        self.needed_since: dict[str, float] = {
+            k: float(v) for k, v in (state.get("needed_since") or {}).items() if isinstance(v, (int, float))
+        }
         # Charge taper: {"restore": W written back at the end, "limit": W now, "leader", "since", "step_at", ...}
         self.taper: dict[str, Any] = dict(state.get("taper") or {})
         self.charging_seen = False  # balance at the next charge: the system has charged since the last stop
@@ -107,6 +116,8 @@ class Engine:
         self.last_command_at = 0.0
         self.forecast: Forecast | None = None
         self.forecast_at = 0.0
+        self.forecast_read_at = 0.0  # when the last good forecast was read
+        self.forecast_serial = 0  # counts the forecasts read: part of the window cache's key
         self.forecast_error: str | None = None
         self.compare: dict[str, Any] | None = None
         self.compare_at = 0.0
@@ -116,6 +127,7 @@ class Engine:
         self.stop_since: dict[str, float] = {}
         self.stop_done: dict[str, bool] = {k: bool(v) for k, v in (state.get("stop_done") or {}).items()}
         self.plan: dict[str, Any] | None = None
+        self._window_cache: tuple[Any, float, Any, str] | None = None  # (inputs, when, window, reason)
         self.shadow_said: str | None = None
         self.saved_at = now or time.time()
         self.dirty = False
@@ -123,6 +135,7 @@ class Engine:
         self.notifier: Notifier | None = None
         self.ha_get: Callable[[str], Awaitable[dict[str, Any] | None]] | None = None
         self.ha_call: Callable[[str, str, dict[str, Any]], Awaitable[bool]] | None = None
+        self.ha_service: Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None
         self.mqtt_connected: Callable[[], bool] = lambda: False
         self.listeners: list[Callable[[], None]] = []
         self._pending_lwt: dict[str, str] = {}  # LWT heard before the emulator's first /info
@@ -162,6 +175,8 @@ class Engine:
                 "queue": [c.to_dict() for c in self.queue],
                 "held": self.held,
                 "session_ended": self.session_ended,
+                "watch_since": self.watch_since,
+                "needed_since": self.needed_since,
                 "taper": self.taper,
                 "stop_done": self.stop_done,
             },
@@ -441,19 +456,63 @@ class Engine:
         if self.ha_get is None or now - self.forecast_at < FORECAST_EVERY_S:
             return
         self.forecast_at = now
-        rates = await self.ha_get(self.settings.predbat_rates_entity)
         soc = await self.ha_get(self.settings.predbat_soc_entity)
-        if not rates or not soc:
-            self.forecast_error = "Predbat's forecast could not be read"
+        if not soc:
+            self.forecast_error = "Predbat's forecast of the stored energy could not be read"
             return  # keep the last good one
+        rates, rates_until, source, note = await self._read_prices()
+        if not rates:
+            self.forecast_error = note or "no prices could be read"
+            return
         attrs = soc.get("attributes") or {}
+        soc_series = parse_series(attrs.get("results"))
+        if not soc_series:
+            # Without it every window would only be provisional: say so instead of planning quietly on prices alone
+            self.forecast_error = "Predbat's forecast of the stored energy is empty"
+            return
         soc_max = attrs.get("soc_max")
         self.forecast = Forecast(
-            parse_series((rates.get("attributes") or {}).get("results")),
-            parse_series(attrs.get("results")),
+            rates,
+            soc_series,
             float(soc_max) if isinstance(soc_max, (int, float)) and soc_max > 0 else None,
+            rates_until,
+            source,
         )
-        self.forecast_error = None
+        self.forecast_read_at = now
+        self.forecast_serial += 1
+        self.forecast_error = note  # a fallback to Predbat's rates is shown, not hidden
+
+    def _fresh_forecast(self, now: float) -> Forecast | None:
+        """The forecast, unless the last good one is too old to plan or check a start on."""
+        if self.forecast is None or now - self.forecast_read_at > FORECAST_MAX_AGE_S:
+            return None
+        return self.forecast
+
+    async def _read_prices(self) -> tuple[list[tuple[datetime, float]], datetime | None, str, str | None]:
+        """The 7-day prices from the price service (Open Spot Forecast), else Predbat's rates.
+        Returns the prices (øre/kWh), the end of the last slot, the source and a note when the fallback was used."""
+        note = None
+        service = self.settings.price_service.strip()
+        if service:
+            domain, _, name = service.partition(".")
+            response = None
+            if self.ha_service is not None and domain and name:
+                # Hourly means: the windows are checked each half hour, quarter prices would be sampled, not averaged
+                data: dict[str, Any] = {"include_known": True, "hourly": True}
+                if self.settings.price_entry_id.strip():
+                    data["config_entry_id"] = self.settings.price_entry_id.strip()
+                response = await self.ha_service(domain, name, data)
+            rates, until = parse_open_spot(response)
+            if len(rates) >= 8:
+                return rates, until, service, None
+            if response and response.get("forecast") and not rates:
+                note = f"{service} gives prices in {response.get('unit')}, only øre or kroner per kWh are used: using Predbat's rates"
+            else:
+                note = f"{service} gave no prices, using Predbat's rates"
+        state = await self.ha_get(self.settings.predbat_rates_entity) if self.ha_get else None
+        if not state:
+            return [], None, "predbat", (note + " - which could not be read either") if note else "Predbat's rates could not be read"
+        return parse_series((state.get("attributes") or {}).get("results")), None, "predbat", note
 
     async def _refresh_compare(self, now: float) -> None:
         if self.ha_get is None or not self.settings.compare_entity or now - self.compare_at < COMPARE_EVERY_S:
@@ -742,8 +801,40 @@ class Engine:
                 best = (score, pack, level)
         return (best[1], best[2]) if best else None
 
+    def _track_needed(self, now: float) -> None:
+        """Remember when each pack first came to watch and to needed (the deadlines count from then). Both are kept
+        while the need flaps (2 of the last 3 days), and forgotten once the pack is ok or has balanced since."""
+        packs = {p.topic for p in self.pack_list()}
+        for marks, levels in ((self.watch_since, ("watch", "needed")), (self.needed_since, ("needed",))):
+            for topic in [t for t in marks if t not in packs]:
+                del marks[topic]
+                self.dirty = True
+            for topic in packs:
+                model = self.models.get(topic)
+                level = model.need(self.settings, now)[0] if model else "ok"
+                since = marks.get(topic)
+                if level in levels and since is None:
+                    marks[topic] = now
+                    self.dirty = True
+                elif since is not None and (
+                    level == "ok" or (model is not None and model.last_balanced is not None and model.last_balanced > since)
+                ):
+                    del marks[topic]
+                    self.dirty = True
+
+    def deadline(self, topic: str, level: str) -> float | None:
+        """Watch: within watch_within_days of first watch. Needed: within needed_within_days of first needed, or the
+        watch deadline if that comes first."""
+        out: list[float] = []
+        if level in ("watch", "needed") and topic in self.watch_since:
+            out.append(self.watch_since[topic] + self.settings.watch_within_days * 86400.0)
+        if level == "needed" and topic in self.needed_since:
+            out.append(self.needed_since[topic] + self.settings.needed_within_days * 86400.0)
+        return min(out) if out else None
+
     def _run_plan(self, now: float) -> None:
         """Pick the pack that needs it most, find its window, and start it when auto is on."""
+        self._track_needed(now)
         if self.session is not None or self.rejoin.active:
             self.plan = None
             return
@@ -754,19 +845,40 @@ class Engine:
         pack, level = candidate
         sysfig = self.system(now)
         cap, _ = self.capacity_kwh(pack)
-        window, reason = (None, self.forecast_error or "no forecast from Predbat yet")
-        if self.forecast:
+        deadline = self.deadline(pack.topic, level)
+        forecast = self._fresh_forecast(now)
+        if forecast is None and self.forecast is not None:
+            reason = f"the forecast is older than {FORECAST_MAX_AGE_S / 60:.0f} minutes ({self.forecast_error or 'not read'})"
+        else:
+            reason = self.forecast_error or "no price forecast yet"
+        window = None
+        online_kwh = sysfig["capacity_online_kwh"] if self.status(pack, now) == "online" else sysfig["capacity_online_kwh"] + cap
+        # The search runs over a week of half hours: done again each minute, or at once when its inputs change
+        key = (pack.topic, level, self.forecast_serial, deadline, round(cap, 1), round(online_kwh, 1), round(sysfig["reserve_kwh"], 1))
+        cached = self._window_cache
+        if forecast and cached and cached[0] == key and now - cached[1] < PLAN_EVERY_S:
+            window, reason = cached[2], cached[3]
+        elif forecast:
             window, reason = find_window(
-                self.forecast,
+                forecast,
                 datetime.fromtimestamp(now).astimezone(),
                 cap,
-                sysfig["capacity_online_kwh"] if self.status(pack, now) == "online" else sysfig["capacity_online_kwh"] + cap,
+                online_kwh,
                 sysfig["reserve_kwh"],
                 self.settings,
                 cheap_only=(level == "watch"),
+                deadline=datetime.fromtimestamp(deadline).astimezone() if deadline is not None else None,
             )
-        self.plan = {"pack": pack.topic, "name": pack.name, "level": level, "window": window.to_dict() if window else None, "reason": reason}
-        if window is None or not (window.start.timestamp() <= now < window.start.timestamp() + 1800):
+            self._window_cache = (key, now, window, reason)
+        self.plan = {
+            "pack": pack.topic,
+            "name": pack.name,
+            "level": level,
+            "window": window.to_dict() if window else None,
+            "reason": reason,
+            "deadline": deadline,
+        }
+        if window is None or window.provisional or not (window.start.timestamp() <= now < window.start.timestamp() + 1800):
             return
         blocker = self._start_blocker(pack, now)
         if blocker is None and (pack.soc or 0) < self.settings.start_soc:
@@ -804,17 +916,18 @@ class Engine:
 
     def _manual_blocker(self, pack: Pack, now: float) -> str | None:
         """The owner's rule holds for a button press too: not out while power is expensive and the capacity is missing."""
-        if not self.forecast:
-            return None  # no forecast: the owner decides
+        forecast = self._fresh_forecast(now)
+        if not forecast:
+            return None  # no (fresh) forecast: the owner decides
         dt = datetime.fromtimestamp(now).astimezone()
-        threshold = price_threshold(self.forecast, dt, self.settings.price_margin)
-        if threshold is None or self.forecast.rates_end is None:
+        threshold = price_threshold(forecast, dt, self.settings.price_margin)
+        if threshold is None or forecast.rates_end is None:
             return None
         hours = self.settings.balancing_hours
         sysfig = self.system(now)
         cap, _ = self.capacity_kwh(pack)
         window, reason = check_window(
-            self.forecast, dt, hours, threshold, cap, sysfig["capacity_online_kwh"], sysfig["reserve_kwh"], self.settings, need_full=False
+            forecast, dt, hours, threshold, cap, sysfig["capacity_online_kwh"], sysfig["reserve_kwh"], self.settings, need_full=False
         )
         if window is None and reason.startswith("the other packs would not cover"):
             return f"not now: power gets expensive and {reason}"
@@ -1109,6 +1222,9 @@ class Engine:
         if not errors:
             self.log(f"settings changed: {', '.join(data)}", None, "info")
             self.dirty = True
+            self._window_cache = None  # the window is searched again with the new settings
+            if any(k in data for k in ("price_service", "price_entry_id", "predbat_rates_entity", "predbat_soc_entity")):
+                self.forecast_at = 0.0  # read the forecast again at the next tick
         return errors
 
     # --- what the UI and Home Assistant see --------------------------------------------------------------------
@@ -1178,11 +1294,16 @@ class Engine:
         if not self.forecast:
             return {"error": self.forecast_error} if self.forecast_error else None
         start = datetime.fromtimestamp(now - 3600).astimezone()
-        end = datetime.fromtimestamp(now + 36 * 3600).astimezone()
+        end = datetime.fromtimestamp(now + (self.settings.plan_days + 1) * 86400).astimezone()
+        rates_end = self.forecast.rates_end
+        soc_end = self.forecast.soc_end
         return {
             "rates": [[t.timestamp(), v] for t, v in self.forecast.rates if start <= t <= end],
+            "rates_end": rates_end.timestamp() if rates_end else None,
             "soc_kwh": [[t.timestamp(), v] for t, v in self.forecast.soc_kwh if start <= t <= end][::3],
+            "soc_end": soc_end.timestamp() if soc_end else None,
             "soc_max_kwh": self.forecast.soc_max_kwh,
+            "price_source": self.forecast.price_source,
             "error": self.forecast_error,
         }
 

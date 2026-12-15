@@ -1,4 +1,4 @@
-"""Home Assistant's REST API: Predbat's forecast in, notifications out. Inside the add-on the Supervisor token is used;
+"""Home Assistant's REST API: the price and Predbat forecasts in, notifications out. Inside the add-on the Supervisor token is used;
 standalone, HA_URL and HA_TOKEN (a long-lived access token)."""
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ class HomeAssistant:
         self.session = session
         self.url = url.rstrip("/")
         self.token = token
+        self._call_status: dict[str, int] = {}
 
     @classmethod
     def from_env(cls, session: aiohttp.ClientSession) -> "HomeAssistant | None":
@@ -64,6 +65,33 @@ class HomeAssistant:
         except (aiohttp.ClientError, TimeoutError):
             _LOGGER.warning("%s.%s failed", domain, service, exc_info=True)
             return False
+
+    async def call_response(self, domain: str, service: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        """Call a service that returns data (?return_response). The response, or None."""
+        try:
+            async with self.session.post(
+                f"{self.url}/api/services/{domain}/{service}?return_response",
+                headers=self._headers,
+                json=data,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as r:
+                if r.status != 200:
+                    text = (await r.text())[:200]
+                    self._log_once(f"{domain}.{service}", r.status, f"{domain}.{service} gave {r.status}: {text}")
+                    return None
+                body = await r.json()
+                self._log_once(f"{domain}.{service}", 200, None)
+                response = body.get("service_response") if isinstance(body, dict) else None
+                return response if isinstance(response, dict) else None
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            self._log_once(f"{domain}.{service}", -1, f"{domain}.{service} failed: {err!r}")
+            return None
+
+    def _log_once(self, key: str, status: int, message: str | None) -> None:
+        """A warning when a call starts failing (or fails in a new way), not every 5 minutes."""
+        if self._call_status.get(key) != status and message:
+            _LOGGER.warning("%s", message)
+        self._call_status[key] = status
 
     async def notify(self, title: str, message: str, notification_id: str | None = None) -> None:
         # one notification per kind: a later alert of another kind must not replace this one

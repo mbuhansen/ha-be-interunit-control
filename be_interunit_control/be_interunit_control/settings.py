@@ -20,6 +20,10 @@ class Settings:
     balancing_hours: float = 12.0
     price_margin: float = 0.10  # an hour is expensive above median * (1 + margin)
     energy_margin: float = 0.20  # the other packs must cover the expected discharge + this
+    plan_days: int = 7  # look this far ahead for the cheapest window (weekends are often cheapest)
+    defer_margin: float = 30.0  # øre/kWh: a later window must be this much cheaper on average to be waited for
+    needed_within_days: int = 7  # a pack that needs it is balanced within this many days of first needing it
+    watch_within_days: int = 14  # and one on watch within this many days of first watch
     # Energy counting
     inverter_max_soc: float = 100.0  # the inverter's maximum SoC: stopped there, the packs are full
     inverter_min_soc: float = 5.0  # the inverter's usual minimum SoC: stopped there, the stored energy is 0
@@ -33,7 +37,9 @@ class Settings:
     # Automation (off: recommends and logs what it would do)
     auto_balancing: bool = False
     # Home Assistant sources
-    predbat_rates_entity: str = "predbat.rates"
+    price_service: str = "open_spot_forecast.get_forecast"  # 7-day prices; empty: Predbat's rates only
+    price_entry_id: str = ""  # the Open Spot Forecast entry, only needed with more than one region
+    predbat_rates_entity: str = "predbat.rates"  # the fallback when the price service gives nothing
     predbat_soc_entity: str = "predbat.soc_kw_best"
     compare_entity: str = ""  # optional, shown next to the stored energy (e.g. the inverter's SoC)
     inverter_power_entity: str = ""  # optional: the battery power the inverter measures, shown next to the packs' sum
@@ -105,6 +111,10 @@ LIMITS: dict[str, tuple[float, float]] = {
     "balancing_hours": (12, 24),
     "price_margin": (0, 1),
     "energy_margin": (0, 2),
+    "plan_days": (1, 9),
+    "defer_margin": (0, 500),
+    "needed_within_days": (1, 30),
+    "watch_within_days": (1, 60),
     "inverter_min_soc": (0, 50),
     "taper_cell_v": (3.3, 4.25),
     "taper_lead_pct": (0.5, 20),

@@ -67,7 +67,8 @@ SYSTEM = [
          attrs=lambda d: {k: v for k, v in (d.get("session") or {}).items() if k in ("start", "planned_end", "by", "confirmed")}),
     Spec("next_balancing", _next_balancing, device_class=SensorDeviceClass.TIMESTAMP,
          attrs=lambda d: {"pack": (d.get("plan") or {}).get("name"), "need": (d.get("plan") or {}).get("level"),
-                          "reason": (d.get("plan") or {}).get("reason"), **((d.get("plan") or {}).get("window") or {})}),
+                          "reason": (d.get("plan") or {}).get("reason"), "deadline": (lambda x: x.isoformat() if x else None)(_ts((d.get("plan") or {}).get("deadline"))),
+                          **((d.get("plan") or {}).get("window") or {})}),
 ]
 
 PACK = [
