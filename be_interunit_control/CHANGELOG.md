@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.0
+
+- Cells: **All** shows every pack in one chart each for SoC, highest cell and delta, to compare them and find the
+  pack that jumps. Each name in the legend hides or shows its line; the choice is kept in the browser. A pack keeps
+  its colour when others are hidden. Six series colours, for six packs.
+- The controller's SoC (the one the inverter sees) is now kept in the history, once a minute, and drawn dashed in
+  the combined SoC chart.
+
 ## 0.9.0
 
 - Prices from the Open Spot Forecast integration's `open_spot_forecast.get_forecast` action: the confirmed prices

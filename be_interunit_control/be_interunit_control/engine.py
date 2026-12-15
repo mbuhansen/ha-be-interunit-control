@@ -238,6 +238,9 @@ class Engine:
                 pack.role = "controller"
                 pack.controller = None
                 self.models.pop(host, None)
+                # Its rows as a pack hold the real SoC, not the scaled one the inverter sees: start its history anew
+                self.history.pop(host, None)
+                self.history_at.pop(host, None)
                 self.waiting_since.pop(host, None)
                 for other in self.packs.values():
                     if other.role == "pack" and other.controller is None:
@@ -246,6 +249,8 @@ class Engine:
                 self.dirty = True
             return
         pack.update_info(data, now)
+        if pack.role == "controller":
+            self._sample_history(pack, None, now)
         if pack.role == "pack":
             model = self.models.setdefault(host, PackModel())
             for message in model.step(pack, now, self.settings):
@@ -271,10 +276,17 @@ class Engine:
         self.dirty = True
         return pack
 
-    def _sample_history(self, pack: Pack, model: PackModel, now: float) -> None:
+    def _sample_history(self, pack: Pack, model: PackModel | None, now: float) -> None:
+        """One row a minute. The controller (model None) only gets its SoC: what the inverter sees, to set next to
+        the packs' own SoC when looking for the one it follows in a jump."""
         if now - self.history_at.get(pack.topic, 0.0) < HISTORY_EVERY_S:
             return
         self.history_at[pack.topic] = now
+        if model is None:
+            soc = pack.get("SOC") if pack.get("SOC") is not None else pack.soc  # SOC: the scaled one the inverter sees
+            row: list[Any] = [round(now), None, None, None, soc, 0, None]
+            self.history.setdefault(pack.topic, deque(maxlen=HISTORY_KEPT)).append(row)
+            return
         asleep = pack.sleeping
         valid = pack.cells_valid and not asleep
         row = [

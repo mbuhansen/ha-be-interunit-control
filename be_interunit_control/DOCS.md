@@ -41,6 +41,9 @@ stop buttons. The watch and needed thresholds are the same for every type; for L
 - **Overview**: stored energy, capacity online and missing, the controller, and one card per pack.
 - **Cells**: highest and lowest cell voltage, cell delta and SoC for the last 6–48 hours. Grey areas are periods when
   the pack slept (balancing). Its values are frozen then and are not used. The dots are the daily delta near full.
+  **All** puts every pack in one chart each for SoC, highest cell and delta, to see which pack jumps. Click a name
+  to hide or show its line (remembered in the browser). The controller's SoC, the one the inverter sees, is the
+  dashed line in the SoC chart (kept from 0.10.0 on).
 - **Cell monitor**: one bar per cell for each pack, drawn like Battery-Emulator's own cell monitor (from the lowest
   cell − 20 mV to the highest + 20 mV), above the pack's average in one colour and below it in the other, with a line
   between the 12-cell modules of a BMW i3. Average, highest and lowest cell, delta and spread on top; a table under

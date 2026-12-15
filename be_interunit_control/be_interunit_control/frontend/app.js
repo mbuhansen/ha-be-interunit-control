@@ -34,6 +34,7 @@ const T = {
     rate: "mV/t", done_early: "Færdig før tid", d_start: "Delta start", d_end: "Delta slut", rec_hours: "Anbefalet tid", rec_hint: "{0} mV/t (median af {1})", rate_min: "mindst – pakken var muligvis færdig før tid",
     start: "Start", end: "Slut", hours: "Timer", before: "Delta før", after: "Delta efter",
     cell_v: "Cellespænding (V)", delta_mv: "Celle-delta (mV)", soc_pct: "SoC (%)", sleep: "Sover (balancerer)",
+    all_packs: "Alle", cmax_v: "Højeste celle (V)", all_hint: "Klik på et navn for at skjule eller vise det. Controllerens SoC (stiplet) er den, inverteren ser. En pakkes linje er afbrudt, mens den sover (balancerer).",
     cmax: "Højeste celle", cmin: "Laveste celle", delta: "Delta", at_full: "Delta ved fuld (dagsværdi)",
     no_data: "Ingen data endnu.", frozen: "Pakken sover – værdierne er frosne og vises ikke.",
     save: "Gem", saved: "Gemt", emulators: "Emulatorer", name: "Navn", role: "Rolle", controller: "Controller",
@@ -76,6 +77,7 @@ const T = {
     rate: "mV/h", done_early: "Done early", d_start: "Delta start", d_end: "Delta end", rec_hours: "Recommended time", rec_hint: "{0} mV/h (median of {1})", rate_min: "at least – the pack may have been done early", 
     start: "Start", end: "End", hours: "Hours", before: "Delta before", after: "Delta after",
     cell_v: "Cell voltage (V)", delta_mv: "Cell delta (mV)", soc_pct: "SoC (%)", sleep: "Asleep (balancing)",
+    all_packs: "All", cmax_v: "Highest cell (V)", all_hint: "Click a name to hide or show it. The controller's SoC (dashed) is what the inverter sees. A pack's line breaks while it sleeps (balancing).",
     cmax: "Highest cell", cmin: "Lowest cell", delta: "Delta", at_full: "Delta at full (daily value)",
     no_data: "No data yet.", frozen: "The pack is asleep – its values are frozen and not shown.",
     save: "Save", saved: "Saved", emulators: "Emulators", name: "Name", role: "Role", controller: "Controller",
@@ -338,6 +340,7 @@ function lineChart(el, cfg) {
     svg += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(h.v)}" y2="${Y(h.v)}" stroke="var(--text-secondary)" stroke-dasharray="4 4" stroke-width="1"/>`;
     svg += `<text x="${m.l + 4}" y="${Y(h.v) - 4}" fill="var(--text-secondary)" font-size="11">${esc(h.label)}</text>`;
   });
+  const ends = [];  // end labels, placed after the lines so close ones can be pushed apart
   cfg.series.forEach((s) => {
     let d = "", pen = false, prev = null;
     s.points.forEach((p) => {
@@ -348,12 +351,15 @@ function lineChart(el, cfg) {
       pen = true; prev = p;
     });
     if (s.step && prev && cfg.stepEnd) d += `L${X(Math.min(x1, prev[0] + cfg.stepEnd)).toFixed(1)},${Y(prev[1]).toFixed(1)}`;
-    svg += `<path class="line" d="${d}" stroke="${s.color}"/>`;
+    svg += `<path class="line" d="${d}" stroke="${s.color}"${s.dash ? ` stroke-dasharray="5 4"` : ""}/>`;
     if (cfg.endLabels) {
       const last = [...s.points].reverse().find((p) => p[1] != null && p[0] <= x1);
-      if (last) svg += `<text x="${Math.min(X(last[0]) + 4, W - m.r)}" y="${Y(last[1]) - 6}" font-size="11" fill="var(--text-secondary)" text-anchor="end">${esc(s.name)}</text>`;
+      if (last) ends.push({ x: Math.min(X(last[0]) + 4, W - m.r), y: Y(last[1]) - 6, name: s.name });
     }
   });
+  ends.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 13);
+  ends.forEach((e) => { svg += `<text x="${e.x}" y="${e.y}" font-size="11" fill="var(--text-secondary)" text-anchor="end">${esc(e.name)}</text>`; });
   (cfg.markers || []).forEach((p) => {
     if (p.t < x0 || p.t > x1) return;
     svg += `<circle cx="${X(p.t)}" cy="${Y(p.v)}" r="5" fill="${cfg.markerColor || "var(--text-primary)"}" stroke="var(--surface-1)" stroke-width="2"><title>${esc(p.label)}</title></circle>`;
@@ -421,6 +427,11 @@ function legend(items) {
   return `<div class="legend">${items.map((i) => `<span><i class="${i.box ? "box" : ""}" style="background:${i.color}"></i>${esc(i.name)}</span>`).join("")}</div>`;
 }
 
+// A legend whose names show or hide their lines (the combined cells view)
+function toggleLegend(items, hidden) {
+  return `<div class="legend toggles">${items.map((i) => `<button type="button" data-series="${esc(i.key)}" aria-pressed="${hidden.has(i.key) ? "false" : "true"}"><i class="${i.dash ? "dash" : ""}" style="background:${i.color}"></i>${esc(i.name)}</button>`).join("")}</div>`;
+}
+
 function sleepBands(rows) {
   const bands = [];
   let start = null;
@@ -432,28 +443,116 @@ function sleepBands(rows) {
 }
 
 // ---------- cells --------------------------------------------------------------------------------------------
+const ALL = "__all__";
+const PACK_COLORS = ["var(--series-1)", "var(--series-2)", "var(--series-3)", "var(--series-4)", "var(--series-5)", "var(--series-6)"];
+let cellsHidden = new Set(JSON.parse(localStorage.getItem("beic.cells_hidden") || "[]"));
+
+function packButtons() {
+  return `<div class="actions" style="margin:0">
+    <button class="btn ${cellsPack === ALL ? "primary" : ""}" data-pack="${ALL}">${t("all_packs")}</button>
+    ${S.packs.map((x) => `<button class="btn ${x.topic === cellsPack ? "primary" : ""}" data-pack="${esc(x.topic)}">${esc(x.name)}</button>`).join("")}</div>`;
+}
+
+function rangeSelect() {
+  return `<label class="sub">${t("range")}
+    <select id="range">${[6, 24, 48].map((h) => `<option value="${h}" ${h === cellsHours ? "selected" : ""}>${t("h" + h)}</option>`).join("")}</select></label>`;
+}
+
+const historyLoading = {};  // topic -> the fetch in flight, so state updates meanwhile do not start more
+function loadHistory(topic, force) {
+  const cached = historyCache[topic];
+  if (!force && cached && Date.now() - cached.at <= 60000) return Promise.resolve();
+  if (historyLoading[topic]) return historyLoading[topic];
+  historyLoading[topic] = (async () => {
+    try {
+      const res = await fetch(`api/history?pack=${encodeURIComponent(topic)}`);
+      historyCache[topic] = { at: Date.now(), rows: (await res.json()).rows || [] };
+    } catch (e) { historyCache[topic] = { at: Date.now(), rows: [] }; }
+    delete historyLoading[topic];
+  })();
+  return historyLoading[topic];
+}
+
+// Every pack in one chart per figure, to see which one jumps. A pack's colour follows its place in the pack list,
+// so hiding one never repaints the others. The controller's SoC (what the inverter sees) is the dashed line.
+async function pageCellsAll(view, force) {
+  const ctrls = (S.emulators || []).filter((e) => e.role === "controller");
+  const topics = [...S.packs.map((p) => p.topic), ...ctrls.map((c) => c.topic)];
+  const stale = topics.some((tp) => !historyCache[tp] || Date.now() - historyCache[tp].at > 60000);
+  if (force || stale) {
+    if (!view.querySelector(".cellcharts")) view.innerHTML = `<div class="card empty">…</div>`;
+    await Promise.all(topics.map((tp) => loadHistory(tp, force)));
+    if (tab !== "cells" || cellsPack !== ALL) return;
+  }
+  const x1 = S.now, x0 = x1 - cellsHours * 3600;
+  const packs = S.packs.map((p, i) => ({ key: p.topic, name: p.name, color: PACK_COLORS[i % PACK_COLORS.length],
+    rows: (historyCache[p.topic] || { rows: [] }).rows.filter((r) => r[0] >= x0) }));
+  const ctrlItems = ctrls.map((c) => ({ key: c.topic, name: `${c.name || c.topic} (${t("controller")})`, color: "var(--text-secondary)", dash: true,
+    rows: (historyCache[c.topic] || { rows: [] }).rows.filter((r) => r[0] >= x0) }));
+  const shown = packs.filter((p) => !cellsHidden.has(p.key));
+  const ctrlShown = ctrlItems.filter((c) => !cellsHidden.has(c.key));
+  const scrollY = window.scrollY;
+  const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.series : null;
+  view.innerHTML = `
+    <div class="card">
+      <div class="packhead">${packButtons()}${rangeSelect()}</div>
+      <p class="sub">${t("all_hint")}</p>
+      ${toggleLegend([...packs, ...ctrlItems], cellsHidden)}
+      <div class="cellcharts">
+        <p class="charttitle">${t("soc_pct")}</p>
+        <div class="chart" id="c-as"></div>
+        <p class="charttitle">${t("cmax_v")}</p>
+        <div class="chart" id="c-av"></div>
+        <p class="charttitle">${t("delta_mv")}</p>
+        <div class="chart" id="c-ad"></div>
+      </div>
+    </div>`;
+  view.querySelectorAll("[data-pack]").forEach((b) => { b.onclick = () => { cellsPack = b.dataset.pack; render(true); }; });
+  $("#range").onchange = (e) => { cellsHours = +e.target.value; render(false); };
+  view.querySelectorAll("[data-series]").forEach((b) => {
+    b.onclick = () => {
+      const k = b.dataset.series;
+      if (cellsHidden.has(k)) cellsHidden.delete(k); else cellsHidden.add(k);
+      localStorage.setItem("beic.cells_hidden", JSON.stringify([...cellsHidden]));
+      render(false);
+    };
+  });
+  // The view is drawn again on each state update: keep the keyboard on the toggle it was on
+  if (focused) { const b = view.querySelector(`[data-series="${CSS.escape(focused)}"]`); if (b) b.focus(); }
+  const series = (col, withCtrl) => [
+    ...shown.map((p) => ({ name: p.name, color: p.color, points: p.rows.map((r) => [r[0], r[col]]) })),
+    ...(withCtrl ? ctrlShown.map((c) => ({ name: c.name, color: c.color, dash: true, points: c.rows.map((r) => [r[0], r[col]]) })) : []),
+  ];
+  const s = S.settings;
+  const socSeries = series(4, true);
+  // Direct labels at the line ends only while they can sit apart
+  lineChart($("#c-as"), { x0, x1, unit: "%", yDec: 0, tipDec: 1, yMin: 0, yMax: 100, gap: 300, label: t("soc_pct"),
+    endLabels: socSeries.length <= 4, series: socSeries });
+  lineChart($("#c-av"), { x0, x1, unit: "V", yDec: 2, tipDec: 3, minSpan: 0.05, gap: 300, label: t("cmax_v"),
+    endLabels: shown.length <= 4, series: series(2, false) });
+  lineChart($("#c-ad"), { x0, x1, unit: "mV", yDec: 0, minSpan: 10, yMin: 0, gap: 300, label: t("delta_mv"), endLabels: shown.length <= 4,
+    hlines: [{ v: s.watch_mv, label: `${t("need_watch")} ${s.watch_mv} mV` }, { v: s.needed_mv, label: `${t("need_needed")} ${s.needed_mv} mV` }],
+    series: series(3, false) });
+  if (!force) window.scrollTo(0, scrollY);
+}
+
 async function pageCells(view, force) {
   if (!S.packs.length) { view.innerHTML = `<div class="card empty">${t("no_data")}</div>`; return; }
+  if (cellsPack === ALL) return pageCellsAll(view, force);
   if (!cellsPack || !S.packs.find((p) => p.topic === cellsPack)) cellsPack = S.packs[0].topic;
-  const p = S.packs.find((x) => x.topic === cellsPack);
-  const cached = historyCache[cellsPack];
+  const topic = cellsPack;
+  const p = S.packs.find((x) => x.topic === topic);
+  const cached = historyCache[topic];
   if (force || !cached || Date.now() - cached.at > 60000) {
     if (!view.querySelector(".cellcharts")) view.innerHTML = `<div class="card empty">…</div>`;
-    try {
-      const res = await fetch(`api/history?pack=${encodeURIComponent(cellsPack)}`);
-      historyCache[cellsPack] = { at: Date.now(), rows: (await res.json()).rows || [] };
-    } catch (e) { historyCache[cellsPack] = { at: Date.now(), rows: [] }; }
-    if (tab !== "cells") return;
+    await loadHistory(topic, force);
+    if (tab !== "cells" || cellsPack !== topic) return;  // another pack (or All) was picked meanwhile
   }
-  const rows = historyCache[cellsPack].rows;
+  const rows = historyCache[topic].rows;
   const scrollY = window.scrollY;
   view.innerHTML = `
     <div class="card">
-      <div class="packhead">
-        <div class="actions" style="margin:0">${S.packs.map((x) => `<button class="btn ${x.topic === cellsPack ? "primary" : ""}" data-pack="${esc(x.topic)}">${esc(x.name)}</button>`).join("")}</div>
-        <label class="sub">${t("range")}
-          <select id="range">${[6, 24, 48].map((h) => `<option value="${h}" ${h === cellsHours ? "selected" : ""}>${t("h" + h)}</option>`).join("")}</select></label>
-      </div>
+      <div class="packhead">${packButtons()}${rangeSelect()}</div>
       ${p.sleeping ? `<p class="notice warn">${t("frozen")}</p>` : ""}
       <div class="cellcharts">
         <p class="charttitle">${t("cell_v")}</p>

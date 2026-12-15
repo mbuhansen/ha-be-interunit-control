@@ -247,6 +247,17 @@ def test_prices_come_from_the_service_and_fall_back_to_predbat(tmp_path):
     assert "Predbat" in e.forecast_error
 
 
+def test_the_controllers_soc_is_kept_in_the_history(tmp_path):
+    e, _ = setup(tmp_path)
+    rows = e.history_of(CTRL)
+    assert rows and rows[-1][4] == 50.0  # its SoC, for the combined chart
+    assert rows[-1][1] is None and rows[-1][2] is None  # no cell figures of its own
+    feed(e, T0 + 30, ctrl_soc=60.0)
+    assert len(e.history_of(CTRL)) == 1  # one row a minute
+    feed(e, T0 + 61, ctrl_soc=61.0)
+    assert e.history_of(CTRL)[-1][4] == 61.0
+
+
 def test_state_survives_a_restart(tmp_path):
     e, _ = setup(tmp_path)
     e.set_pack(PACKS[0], "Battery 1", None, None)

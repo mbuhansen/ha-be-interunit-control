@@ -10,6 +10,9 @@
   --series-1: #257de0;
   --series-2: #f47230;
   --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
   --band-measure: rgba(37, 125, 224, 0.08);
   --band-window: rgba(0, 184, 148, 0.14);
   --band-sleep: rgba(102, 102, 102, 0.16);
@@ -33,6 +36,9 @@
     --series-1: #338ced;
     --series-2: #e76624;
     --series-3: #00a888;
+    --series-4: #d28e05;
+    --series-5: #e24d8b;
+    --series-6: #0aac23;
     --band-measure: rgba(51, 140, 237, 0.12);
     --band-window: rgba(0, 168, 136, 0.18);
     --band-sleep: rgba(156, 156, 156, 0.16);
@@ -129,6 +135,12 @@ input[type="number"], input[type="text"], select {
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin: 4px 0 6px; }
 .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }
 .legend i.box { height: 10px; width: 14px; border-radius: 3px; }
+.legend i.dash { background: repeating-linear-gradient(90deg, var(--text-secondary) 0 4px, transparent 4px 7px) !important; }
+/* The combined cells view: each name shows or hides its line */
+.legend.toggles button { font: inherit; color: var(--text-primary); background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+.legend.toggles button[aria-pressed="false"] { color: var(--text-secondary); background: transparent; text-decoration: line-through; }
+.legend.toggles button[aria-pressed="false"] i { opacity: 0.3; }
 .charttitle { font-size: 13px; font-weight: 600; margin: 8px 0 0; }
 .empty { color: var(--text-secondary); padding: 24px 0; text-align: center; }
 
