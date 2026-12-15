@@ -273,3 +273,27 @@ def test_a_short_restart_is_counted_across():
     p.update_info(info(soc=50, power=-4000, current=-10), T0 + 180)
     m2.step(p, T0 + 180, s)
     assert abs(e - m2.energy_wh - 200) < 0.01
+
+
+def test_a_full_charge_on_the_controllers_scale_ends_at_full_and_never_above():
+    """The controller scales -5..100 %: charging from its 9.52 to 100 % must add the same share of the capacity."""
+    s = Settings(controller_min_soc=-5.0)
+    p, m = Pack("p"), PackModel()
+    m.bms_ratio = [15000.0] * 3
+    p.update_info(info(soc=5.0, remaining=750.0, power=0), T0)
+    m.step(p, T0, s)
+    usable = m.usable_wh(p, T0, s.inverter_min_soc, s.scale_factor)
+    assert abs(usable - 15000 * 1.05 * 0.95) < 0.01
+    assert abs(m.energy_wh - 15000 * (0.05 + 0.05 - 0.0525)) < 1  # real 5 %, above the inverter's 5 % (real 0.25 %)
+    t = T0
+    steps = int(15000 * 0.95 / 62.5)  # 95 % of the real 15 kWh, 7.5 kW in steps of 30 s
+    for i in range(steps + 1):
+        t = T0 + 30 * (i + 1)
+        p.update_info(info(soc=50.0, remaining=7500.0, power=7500), t)
+        m.step(p, t, s)
+    assert 0.99 * usable < m.energy_wh <= usable
+    for i in range(40):
+        t += 30
+        p.update_info(info(soc=99.0, remaining=14850.0, power=7500), t)
+        m.step(p, t, s)
+    assert m.energy_wh <= m.usable_wh(p, t, s.inverter_min_soc, s.scale_factor)

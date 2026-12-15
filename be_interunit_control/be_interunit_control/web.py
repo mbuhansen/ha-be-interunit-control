@@ -13,11 +13,12 @@ import os
 from pathlib import Path
 from typing import Any
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from .engine import Engine
 
 _LOGGER = logging.getLogger(__name__)
+CLOSE_S = 2.0  # stopping: an open page gets this long to say goodbye
 FRONTEND = Path(__file__).parent / "frontend"
 # Home Assistant Core (the companion integration) and the Supervisor (ingress); other add-ons are not let in
 TRUSTED = {ipaddress.ip_address("172.30.32.1"), ipaddress.ip_address("172.30.32.2")}
@@ -142,6 +143,15 @@ def make_app(engine: Engine) -> web.Application:
         except (ConnectionError, RuntimeError):
             sockets.discard(socket)  # the browser went away mid-send
 
+    async def close_sockets(_: web.Application) -> None:
+        """Stopping: an open page would otherwise keep the server up until the Supervisor kills the add-on (10 s)."""
+        if sockets:
+            closing = [asyncio.ensure_future(s.close(code=WSCloseCode.GOING_AWAY)) for s in list(sockets)]
+            _, late = await asyncio.wait(closing, timeout=CLOSE_S)
+            for task in late:
+                task.cancel()
+
+    app.on_shutdown.append(close_sockets)
     engine.listeners.append(push)
 
     app.router.add_get("/", index)

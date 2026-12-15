@@ -99,6 +99,11 @@ of the stored energy: when the inverter stops there, every pack that is in is se
 fixed on purpose. A minimum raised to hold the battery (or by the inverter in the cold) is never taken as a stop, or
 the SoC it was raised to would become the stored energy; the counting just goes on.
 
+**Controller SoC minimum** (same place, 0 % by default) is the lower limit of the SoC scaling in the controller's
+Battery-Emulator; use the same number, also when it is negative. To check it, compare the controller's real and scaled
+SoC: with −5, a real 5 % shows as 9.52 %. The upper limit is taken to be 100 %, and the packs' own emulators are
+taken to have no scaling. The BMS and controller figures on the overview are shown on that same scale.
+
 **Calibrate stored energy to the BMS** (under **Settings → Energy counting**) sets the count of every pack that is
 online to the BMS's own figure, for when the packs' SoCs agree and the count has drifted. Counting goes on from there;
 the learned capacity is not touched, as it only uses what was counted between the two fixed points. Best when the
@@ -136,5 +141,6 @@ After a restart of the add-on it is written back at once. Every step is in the l
 When the stored energy has matched the inverter for a few days, point Predbat's `soc_kw` at
 `sensor.be_interunit_control_stored_energy`. You can also point `soc_max` at
 `sensor.be_interunit_control_usable_capacity_online`. Both are on Predbat's scale: 0 to 100 %, with the inverter's
-minimum (5 %) inside, so Predbat's own reserve lands where the inverter stops. The energy that can be taken out above
+minimum (5 %) inside, so Predbat's own reserve lands where the inverter stops. They are unknown while no pack is in
+and unavailable for a moment while the add-on updates. The energy that can be taken out above
 the minimum is the attribute `stored_usable_kwh`.

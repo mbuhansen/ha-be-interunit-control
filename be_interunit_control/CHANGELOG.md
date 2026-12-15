@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.0
+
+- New setting under **Settings → Energy counting**: the controller's SoC minimum (its SoC scaling, 0 by default). With
+  a scaling below 0 % the inverter's 5 to 100 % holds more than 95 % of the packs' real capacity. Without the setting
+  a full charge then counted too much and the stored SoC went above 100 %. It is used for the capacity from the BMS,
+  the calibration and the comparison with the BMS and the controller. A counted capacity is not changed.
+- The stored energy stops at 100 % of the capacity (before, at about 105 %).
+- After a restart of the add-on the packs that were in are counted with their last energy until they are heard, for
+  up to 2 minutes. With no pack in, stored energy, stored SoC and capacity online are unknown instead of 0.
+- The add-on stops at once when a page is open. Before, it was killed after 10 seconds.
+
 ## 0.11.0
 
 - Zoom in the time charts (Cells and Balancing): Ctrl + wheel (or a trackpad pinch) over a chart zooms around the

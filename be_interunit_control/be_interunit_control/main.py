@@ -61,7 +61,7 @@ async def main() -> None:
             engine.log("companion integration installed or updated - restart Home Assistant to load it")
         await companion.announce(session)
 
-        runner = web.AppRunner(make_app(engine), access_log=None)
+        runner = web.AppRunner(make_app(engine), access_log=None, shutdown_timeout=3.0)
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", int(os.environ.get("PORT", 8099))).start()
         tasks.append(asyncio.create_task(_loop(engine)))

@@ -27,6 +27,7 @@ class Settings:
     # Energy counting
     inverter_max_soc: float = 100.0  # the inverter's maximum SoC: stopped there, the packs are full
     inverter_min_soc: float = 5.0  # the inverter's usual minimum SoC: stopped there, the stored energy is 0
+    controller_min_soc: float = 0.0  # the controller's SoC scaling: the real SoC it reports as 0 % (negative: more is used)
     # Charge taper: near full, a pack that is ahead of the others gets the inverter's charge rate lowered (off by default)
     taper_enabled: bool = False
     taper_cell_v: float = 4.095  # the leading pack's highest cell at or above this
@@ -44,6 +45,16 @@ class Settings:
     compare_entity: str = ""  # optional, shown next to the stored energy (e.g. the inverter's SoC)
     inverter_power_entity: str = ""  # optional: the battery power the inverter measures, shown next to the packs' sum
     inverter_power_factor: float = -1.0  # times this gives Battery-Emulator's sign (charging positive); -1 for Kostal
+
+    @property
+    def scale_factor(self) -> float:
+        """A pack's real capacity times this is its capacity on the controller's scale (the one the inverter sees)."""
+        return 1.0 - self.controller_min_soc / 100.0
+
+    def scaled_soc(self, soc: float) -> float:
+        """A pack's real SoC on the controller's scale, 0 to 100 %."""
+        low = self.controller_min_soc
+        return max(0.0, min(100.0, (soc - low) / (100.0 - low) * 100.0))
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -116,6 +127,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "needed_within_days": (1, 30),
     "watch_within_days": (1, 60),
     "inverter_min_soc": (0, 50),
+    "controller_min_soc": (-10, 50),  # Battery-Emulator's own limits
     "taper_cell_v": (3.3, 4.25),
     "taper_lead_pct": (0.5, 20),
     "taper_step_w": (50, 1000),

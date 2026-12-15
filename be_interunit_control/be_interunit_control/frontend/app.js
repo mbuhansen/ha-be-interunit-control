@@ -121,6 +121,7 @@ const SETTING_GROUPS = [
   ["g_energy", [
     ["inverter_max_soc", "%", { da: "Inverterens maksimum SoC (fuld)", en: "Inverter maximum SoC (full)" }],
     ["inverter_min_soc", "%", { da: "Inverterens minimum SoC (0 kWh)", en: "Inverter minimum SoC (0 kWh)" }],
+    ["controller_min_soc", "%", { da: "Controllerens SoC-minimum (skalering)", en: "Controller SoC minimum (scaling)" }],
   ]],
   ["g_taper", [
     ["taper_cell_v", "V", { da: "Højeste celle i pakken foran mindst", en: "Highest cell of the leading pack at least" }],

@@ -627,3 +627,54 @@ def test_calibrate_to_the_bms_sets_the_count_to_the_bms_figure_and_keeps_the_swi
         assert abs(e.energy_kwh(pack) - e.bms_energy_kwh(pack)) < 0.001
         assert e.models[p].swing["net_wh"] == -5000.0  # what is learned from is not touched
     assert any("calibrated to the BMS" in x["message"] for x in e.events)
+
+
+def test_the_controllers_scaling_gives_the_capacity_and_the_bms_figures_its_scale(tmp_path):
+    e, _ = setup(tmp_path)
+    real = e.system(T0)["capacity_online_kwh"]
+    assert e.update_settings({"controller_min_soc": -11}) and e.update_settings({"controller_min_soc": -5}) == []
+    for p in PACKS:
+        e.on_mqtt(f"{p}/info", raw(info(soc=5.0, SOC=5.0)), T0 + 5)
+    s = e.system(T0 + 5)
+    assert abs(s["capacity_online_kwh"] - real * 1.05) < 0.05
+    assert abs(s["bms_kwh"] / s["capacity_online_kwh"] - 10 / 105) < 0.001  # the controller shows a real 5 % as 9.52 %
+    # Its remaining energy (36.08 kWh) is above the real 0 %: the 5 % below that is added
+    assert abs(s["controller_kwh"] - (36.08 + real * 0.05)) < 0.05
+    assert e.action("calibrate_bms", now=T0 + 6) is None
+    assert abs(e.system(T0 + 6)["stored_soc"] - 9.5) < 0.1
+
+
+def test_after_a_restart_the_figures_hold_until_the_packs_are_heard(tmp_path):
+    e, _ = setup(tmp_path)
+    for p in PACKS:
+        e.models[p].bms_ratio = [15000.0] * 3  # a capacity the model remembers, as after the first day
+    before = e.system(T0)
+    e.save(T0)
+    e2 = Engine(Store(tmp_path), now=T0 + 12)
+    shown = e2.snapshot(T0 + 13)["system"]
+    for key in ("stored_kwh", "stored_soc", "capacity_online_kwh"):
+        assert shown[key] == before[key] > 0
+    assert shown["packs_out"] == [] and shown["capacity_missing_kwh"] == 0
+    assert e2.system(T0 + 13)["stored_kwh"] == 0  # the decisions only use what is heard
+    # One pack is heard: the two others are still held, then an offline one drops out
+    e2.on_mqtt(f"{PACKS[0]}/info", raw(info()), T0 + 14)
+    assert e2.snapshot(T0 + 14)["system"]["capacity_online_kwh"] == before["capacity_online_kwh"]
+    e2.on_mqtt(f"{PACKS[1]}/status", b"offline", T0 + 15)
+    assert e2.snapshot(T0 + 15)["system"]["packs_out"] == [PACKS[1]]
+    # A save before the packs are heard keeps them for the next restart
+    e3 = Engine(Store(tmp_path), now=T0 + 20)
+    e3.save(T0 + 21)
+    assert Engine(Store(tmp_path), now=T0 + 30).snapshot(T0 + 31)["system"]["stored_kwh"] == before["stored_kwh"]
+
+
+def test_without_a_pack_in_the_figures_are_unknown_not_zero(tmp_path):
+    e, _ = setup(tmp_path)
+    e.save(T0)
+    late = Engine(Store(tmp_path), now=T0 + 12).snapshot(T0 + 12 + 121)["system"]  # never heard within 2 minutes
+    long_off = Engine(Store(tmp_path), now=T0 + 3600).snapshot(T0 + 3601)["system"]  # stopped for an hour
+    for p in PACKS:
+        e.on_mqtt(f"{p}/status", b"offline", T0 + 1)
+    for s in (late, long_off, e.snapshot(T0 + 1)["system"]):
+        for key in ("stored_kwh", "stored_soc", "capacity_online_kwh", "reserve_kwh", "stored_usable_kwh", "usable_online_kwh"):
+            assert s[key] is None
+        assert len(s["packs_out"]) == 3 and s["capacity_missing_kwh"] == s["capacity_total_kwh"] > 0

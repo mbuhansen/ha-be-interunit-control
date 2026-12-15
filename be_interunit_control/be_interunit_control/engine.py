@@ -51,6 +51,8 @@ STOP_SOC_MARGIN = 0.5  # the controller's SoC (what the inverter sees) this clos
 STOP_REARM_SOC = 2.0  # a new stop at the same limit counts once the SoC has been this far from it
 JOIN_GAP_V = 1.5  # the emulator's own limit for letting a pack in
 SYSTEM_CURRENT_A = 3.0
+START_HOLD_S = 120.0  # after a start the figures keep a pack that was in, until its first /info or this long
+HOLD_MAX_OFF_S = 600.0  # but not when the add-on was stopped longer than this
 PACK_IDLE_A = 0.3
 START_STALE_S = 60.0  # a Start balancing that could not be sent within this is dropped
 HELD_RETRY_S = 900.0  # a pack the pilot opened and let in again, still carrying nothing: RESUME again after this
@@ -130,6 +132,11 @@ class Engine:
         self._window_cache: tuple[Any, float, Any, str] | None = None  # (inputs, when, window, reason)
         self.shadow_said: str | None = None
         self.saved_at = now or time.time()
+        self.started_at = self.saved_at
+        # The packs that were in when the state was saved: shown as in until they are heard, see _held_at_start
+        was_in, was_at = state.get("online"), state.get("online_at")
+        fresh = isinstance(was_at, (int, float)) and 0 <= self.started_at - was_at <= HOLD_MAX_OFF_S
+        self.in_at_stop: set[str] = set(was_in) if fresh and isinstance(was_in, list) else set()
         self.dirty = False
         self.publisher: Publisher | None = None
         self.notifier: Notifier | None = None
@@ -151,10 +158,15 @@ class Engine:
 
     # --- persistence -------------------------------------------------------------------------------------------
 
-    def save(self) -> None:
+    def save(self, now: float | None = None) -> None:
+        now = now or time.time()
         self.store.save(
             "state",
             {
+                "online": [
+                    p.topic for p in self.pack_list() if self._held_at_start(p, now) or self.status(p, now) == "online"
+                ],
+                "online_at": now,
                 "settings": self.settings.to_dict(),
                 "packs": {
                     t: {
@@ -358,7 +370,7 @@ class Engine:
     def capacity_kwh(self, pack: Pack) -> tuple[float, str]:
         """On Predbat's scale: 0 to 100 %, with the inverter's usual minimum at its share (5 %)."""
         model = self.models.get(pack.topic) or PackModel()
-        wh, source = model.capacity(pack, base=self.settings.inverter_min_soc)
+        wh, source = model.capacity(pack, base=self.settings.inverter_min_soc, factor=self.settings.scale_factor)
         return wh / 1000.0, source
 
     def energy_kwh(self, pack: Pack) -> float | None:
@@ -370,14 +382,26 @@ class Engine:
         return model.energy_wh / 1000.0 + cap * self.settings.inverter_min_soc / 100.0
 
     def bms_energy_kwh(self, pack: Pack) -> float | None:
-        """For comparison only: the BMS's own figure, its SoC (scaled, as the inverter sees it) times the capacity."""
+        """For comparison only: the BMS's own figure, its SoC brought to the inverter's scale, times the capacity."""
         soc = pack.get("SOC") if pack.get("SOC") is not None else pack.soc
         if soc is None:
             return None
         cap, _ = self.capacity_kwh(pack)
-        return cap * soc / 100.0
+        return cap * self.settings.scaled_soc(soc) / 100.0
 
-    def system(self, now: float) -> dict[str, Any]:
+    def _held_at_start(self, pack: Pack, now: float) -> bool:
+        """Just started and not heard from yet, but in when the add-on stopped: still counted in the shown figures."""
+        return (
+            pack.topic in self.in_at_stop
+            and pack.last_seen == 0
+            and pack.lwt != "offline"
+            and 0 <= now - self.started_at < START_HOLD_S
+        )
+
+    def system(self, now: float, shown: bool = False) -> dict[str, Any]:
+        """shown: for the page and Home Assistant. Right after a start the packs that were in are counted until they
+        are heard, and with no pack in the figures are None (unknown), never 0: Predbat would take it as an empty
+        battery. The decisions use the plain figures: only packs that are heard, and 0 without any."""
         packs = self.pack_list()
         online_kwh = total_kwh = stored_kwh = bms_kwh = 0.0
         bms_complete = True
@@ -385,7 +409,7 @@ class Engine:
         for pack in packs:
             cap, _ = self.capacity_kwh(pack)
             total_kwh += cap
-            if self.status(pack, now) == "online":
+            if self.status(pack, now) == "online" or (shown and self._held_at_start(pack, now)):
                 online_kwh += cap
                 energy = self.energy_kwh(pack)
                 if energy is not None:
@@ -399,25 +423,29 @@ class Engine:
                 out.append(pack.name)
         controller = self.controller_of()
         ctrl_wh = controller.remaining_wh if controller is not None and controller.online(now) else None
+        if ctrl_wh is not None and self.settings.controller_min_soc:
+            # It is above the real 0 %: add what lies between that and the controller's 0 % (or take it off)
+            ctrl_wh -= online_kwh * 1000.0 * self.settings.controller_min_soc / (100.0 - self.settings.controller_min_soc)
         share = 1.0 - self.settings.inverter_min_soc / 100.0
         reserve = online_kwh * self.settings.inverter_min_soc / 100.0
+        known = bool(online_kwh) or not shown
         return {
             # Predbat's scale: soc_kw and soc_max, with its reserve at the inverter's minimum
-            "stored_kwh": round(stored_kwh, 2),
+            "stored_kwh": round(stored_kwh, 2) if known else None,
             "stored_soc": round(stored_kwh / online_kwh * 100.0, 1) if online_kwh else None,
-            "capacity_online_kwh": round(online_kwh, 2),
+            "capacity_online_kwh": round(online_kwh, 2) if known else None,
             "capacity_total_kwh": round(total_kwh, 2),
             "capacity_missing_kwh": round(total_kwh - online_kwh, 2),
             "packs_out": out,
-            "reserve_kwh": round(reserve, 2),  # where the inverter stops: Predbat's reserve
+            "reserve_kwh": round(reserve, 2) if known else None,  # where the inverter stops: Predbat's reserve
             # What can be taken out above the inverter's minimum
-            "usable_online_kwh": round(online_kwh * share, 2),
-            "stored_usable_kwh": round(max(0.0, stored_kwh - reserve), 2),
+            "usable_online_kwh": round(online_kwh * share, 2) if known else None,
+            "stored_usable_kwh": round(max(0.0, stored_kwh - reserve), 2) if known else None,
             # The check against the BMS: its SoC times the capacity, and the controller's own remaining energy
             "bms_kwh": round(bms_kwh, 2) if bms_complete and online_kwh else None,
             "bms_diff_kwh": round(stored_kwh - bms_kwh, 2) if bms_complete and online_kwh else None,
-            "controller_kwh": round(ctrl_wh / 1000.0, 2) if ctrl_wh is not None else None,
-            "controller_diff_kwh": round(stored_kwh - ctrl_wh / 1000.0, 2) if ctrl_wh is not None else None,
+            "controller_kwh": round(ctrl_wh / 1000.0, 2) if ctrl_wh is not None and known else None,
+            "controller_diff_kwh": round(stored_kwh - ctrl_wh / 1000.0, 2) if ctrl_wh is not None and known else None,
             "packs_power_w": round(sum((p.power or 0.0) for p in packs if self.status(p, now) == "online"), 1),
             "inverter_power_w": self.inverter.get("power_w"),
             "inverter_min_soc": self.min_soc(),
@@ -457,7 +485,7 @@ class Engine:
                 _LOGGER.exception("tick step %s failed", name)
         if self.dirty and (self.urgent or now - self.saved_at >= SAVE_EVERY_S):
             try:
-                self.save()
+                self.save(now)
             except OSError:
                 _LOGGER.exception("could not save the state")
             self.saved_at = now
@@ -1288,7 +1316,7 @@ class Engine:
             "mqtt_connected": self.mqtt_connected(),
             "settings": self.settings.to_dict(),
             "profiles": [p.to_dict() for p in PROFILES.values()],
-            "system": self.system(now),
+            "system": self.system(now, shown=True),
             "packs": packs,
             "emulators": [p.to_dict(now) for p in self.packs.values() if p.role != "pack"],
             "session": session,
