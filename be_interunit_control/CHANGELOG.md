@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.0
+
+- Zoom in the time charts (Cells and Balancing): Ctrl + wheel (or a trackpad pinch) over a chart zooms around the
+  pointer, a drag moves the shown span, a double-click or **Reset zoom** goes back. On a phone: pinch, and drag with
+  one finger; a vertical swipe still scrolls the page. The charts of a page zoom together, down to 30 minutes, and
+  the y axis fits what is shown. The zoom stays while the page updates and when another pack is picked.
+- Cells: 12 hours added to the periods (6/12/24/48).
+
 ## 0.10.1
 
 - The page asks for `app.js` and `style.css` with a hash of the file (`?v=…`), so a browser loads the new ones after

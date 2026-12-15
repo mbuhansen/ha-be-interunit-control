@@ -34,6 +34,7 @@ const T = {
     rate: "mV/t", done_early: "Færdig før tid", d_start: "Delta start", d_end: "Delta slut", rec_hours: "Anbefalet tid", rec_hint: "{0} mV/t (median af {1})", rate_min: "mindst – pakken var muligvis færdig før tid",
     start: "Start", end: "Slut", hours: "Timer", before: "Delta før", after: "Delta efter",
     cell_v: "Cellespænding (V)", delta_mv: "Celle-delta (mV)", soc_pct: "SoC (%)", sleep: "Sover (balancerer)",
+    zoom_reset: "Nulstil zoom", zoom_hint: "Zoom: Ctrl + rullehjul over en graf, træk for at flytte, dobbeltklik for at nulstille. På telefon: knib og træk med én finger.",
     all_packs: "Alle", cmax_v: "Højeste celle (V)", all_hint: "Klik på et navn for at skjule eller vise det. Controllerens SoC (stiplet) er den, inverteren ser. En pakkes linje er afbrudt, mens den sover (balancerer).",
     cmax: "Højeste celle", cmin: "Laveste celle", delta: "Delta", at_full: "Delta ved fuld (dagsværdi)",
     no_data: "Ingen data endnu.", frozen: "Pakken sover – værdierne er frosne og vises ikke.",
@@ -43,7 +44,7 @@ const T = {
     time: "Tid", level: "Niveau", message: "Besked", pack: "Pakke", queue: "Kommandokø", disconnected: "Ingen forbindelse til add-on'en",
     mqtt_down: "MQTT afbrudt", live: "Live", confirm_start: "Start balancering af {0} i {1} timer?",
     confirm_abort: "Stop balancering/ind-kobling og slip alle pakker fri (RESUME)?", confirm_rejoin: "Gør pakken med højeste spænding til hovedpakke? Controlleren får Pause charge/discharge, efter 5 s Open Contactors (STOP, alle kontaktorer åbnes), og når der ikke løber strøm, Resume charge/discharge: controlleren lukker den højeste ind først, de andre kommer ind via pre-join.",
-    controller_info: "Controller", forecast_err: "Prognose: {0}", range: "Periode", h6: "6 t", h24: "24 t", h48: "48 t",
+    controller_info: "Controller", forecast_err: "Prognose: {0}", range: "Periode", h6: "6 t", h12: "12 t", h24: "24 t", h48: "48 t",
     sec: "sek", ago: "{0} siden", never: "aldrig", dir_charge: "opladning", dir_discharge: "afladning",
   },
   en: {
@@ -77,6 +78,7 @@ const T = {
     rate: "mV/h", done_early: "Done early", d_start: "Delta start", d_end: "Delta end", rec_hours: "Recommended time", rec_hint: "{0} mV/h (median of {1})", rate_min: "at least – the pack may have been done early", 
     start: "Start", end: "End", hours: "Hours", before: "Delta before", after: "Delta after",
     cell_v: "Cell voltage (V)", delta_mv: "Cell delta (mV)", soc_pct: "SoC (%)", sleep: "Asleep (balancing)",
+    zoom_reset: "Reset zoom", zoom_hint: "Zoom: Ctrl + wheel over a chart, drag to move, double-click to reset. On a phone: pinch, and drag with one finger.",
     all_packs: "All", cmax_v: "Highest cell (V)", all_hint: "Click a name to hide or show it. The controller's SoC (dashed) is what the inverter sees. A pack's line breaks while it sleeps (balancing).",
     cmax: "Highest cell", cmin: "Lowest cell", delta: "Delta", at_full: "Delta at full (daily value)",
     no_data: "No data yet.", frozen: "The pack is asleep – its values are frozen and not shown.",
@@ -86,7 +88,7 @@ const T = {
     time: "Time", level: "Level", message: "Message", pack: "Pack", queue: "Command queue", disconnected: "No connection to the add-on",
     mqtt_down: "MQTT disconnected", live: "Live", confirm_start: "Start balancing {0} for {1} hours?",
     confirm_abort: "Stop balancing/rejoin and let every pack in again (RESUME)?", confirm_rejoin: "Make the pack with the highest voltage the main pack? The controller gets Pause charge/discharge, after 5 s Open Contactors (STOP, every contactor opens), and once no current flows, Resume charge/discharge: the controller closes the highest pack first, the others come in by pre-join.",
-    controller_info: "Controller", forecast_err: "Forecast: {0}", range: "Range", h6: "6 h", h24: "24 h", h48: "48 h",
+    controller_info: "Controller", forecast_err: "Forecast: {0}", range: "Range", h6: "6 h", h12: "12 h", h24: "24 h", h48: "48 h",
     sec: "s", ago: "{0} ago", never: "never", dir_charge: "charging", dir_discharge: "discharging",
   },
 };
@@ -234,6 +236,9 @@ function renderTabs() {
 function render(force) {
   if (!S) return;
   if (tab === "settings" && !force && $("#view").dataset.tab === "settings") return;
+  // A drag or pinch is under way: not redrawn under the fingers, but once it ends
+  if (!force && gestureActive()) { renderPending = true; return; }
+  if (force) { gestures.clear(); renderPending = false; }
   const view = $("#view");
   view.dataset.tab = tab;
   const pages = { overview: pageOverview, cells: pageCells, monitor: pageMonitor, balancing: pageBalancing, settings: pageSettings, log: pageLog };
@@ -301,23 +306,167 @@ function packCard(p) {
   </div>`;
 }
 
+// ---------- zoom ---------------------------------------------------------------------------------------------
+// Charts with the same cfg.zoom key zoom together: Ctrl + wheel (or a trackpad pinch) around the pointer, drag to
+// move, double-click or the button to reset; on a phone, pinch and drag with one finger (vertical swipes still
+// scroll the page). The zoom is a time span kept per key while the page updates; the y axis fits what is shown.
+const ZOOM = {};
+const MIN_ZOOM_S = 1800;
+const zoomDirty = new Set();  // keys whose charts are redrawn at the next frame
+let zoomFrame = null;
+const gestures = new Set();  // charts with a pointer down: the page waits with its live redraw
+let renderPending = false;  // a live redraw skipped during a gesture, made when it ends
+
+// The span a chart shows: the zoom of its key, kept inside its own full range
+function zoomView(key, base) {
+  const z = key && ZOOM[key];
+  if (!z) return { x0: base.x0, x1: base.x1 };
+  const span = Math.min(z.x1 - z.x0, base.x1 - base.x0);
+  const x0 = Math.max(base.x0, Math.min(z.x0, base.x1 - span));
+  return { x0, x1: x0 + span };
+}
+
+function setZoom(key, base, a, b) {
+  const full = base.x1 - base.x0;
+  const span = Math.max(MIN_ZOOM_S, Math.min(b - a, full));
+  if (span >= full - 1) delete ZOOM[key];
+  else {
+    const start = Math.max(base.x0, Math.min(a, base.x1 - span));
+    ZOOM[key] = { x0: start, x1: start + span };
+  }
+  zoomDirty.add(key);
+  if (zoomFrame) return;
+  zoomFrame = requestAnimationFrame(() => {  // one redraw a frame, however fast the wheel or the fingers
+    zoomFrame = null;
+    const keys = [...zoomDirty];
+    zoomDirty.clear();
+    keys.forEach((k) => document.querySelectorAll(`.chart[data-zoom="${k}"]`).forEach((c) => { if (c.__cfg) lineChart(c, c.__cfg); }));
+  });
+}
+
+// A gesture holds the live redraw back only while its chart is still on the page
+function gestureActive() {
+  for (const el of gestures) if (!el.isConnected) gestures.delete(el);
+  return gestures.size > 0;
+}
+
+function hideTip(el) {
+  const tip = $("#tip");
+  if (tip) tip.hidden = true;
+  const cross = el.querySelector(".cross");
+  if (cross) cross.setAttribute("visibility", "hidden");
+}
+
+function bindZoom(el) {
+  if (el.__zoomBound) return;
+  el.__zoomBound = true;
+  const down = new Map();  // pointer id -> clientX
+  let g = null;  // the gesture: the span and the pointers when it (re)started
+  const key = () => el.dataset.zoom;
+  const plot = () => {
+    const v = el.__view, r = el.getBoundingClientRect(), k = r.width / v.W;
+    return { left: r.left + v.m.l * k, width: v.iw * k };
+  };
+  const begin = () => {
+    if (!down.size) { g = null; return; }
+    const v = zoomView(key(), el.__base), xs = [...down.values()], p = plot();
+    const cx = xs.reduce((s, x) => s + x, 0) / xs.length;
+    g = { x0: v.x0, x1: v.x1, n: xs.length, cx, dist: xs.length > 1 ? Math.abs(xs[0] - xs[1]) : 0, ...p,
+      anchor: v.x0 + ((cx - p.left) / p.width) * (v.x1 - v.x0) };
+  };
+  el.addEventListener("wheel", (ev) => {
+    if (!ev.ctrlKey || !el.__view) return;
+    ev.preventDefault();  // not the browser's page zoom
+    // In step with how far it turns: a wheel notch is about 20 %, a trackpad pinch (many small events) is smooth
+    const dy = ev.deltaY * (ev.deltaMode === 1 ? 33 : ev.deltaMode === 2 ? 400 : 1);
+    if (!dy) return;
+    const f = Math.exp(Math.max(-0.5, Math.min(0.5, dy * 0.002)));
+    const v = zoomView(key(), el.__base), p = plot();
+    const at = v.x0 + ((ev.clientX - p.left) / p.width) * (v.x1 - v.x0);
+    setZoom(key(), el.__base, at - (at - v.x0) * f, at + (v.x1 - at) * f);
+  }, { passive: false });
+  el.addEventListener("pointerdown", (ev) => {
+    if (!el.__view || ev.target.closest(".zoomreset") || (ev.pointerType === "mouse" && ev.button !== 0)) return;
+    gestures.add(el);
+    hideTip(el);
+    down.set(ev.pointerId, ev.clientX);
+    el.setPointerCapture(ev.pointerId);
+    begin();
+  });
+  el.addEventListener("pointermove", (ev) => {
+    if (!down.has(ev.pointerId)) return;
+    down.set(ev.pointerId, ev.clientX);
+    const xs = [...down.values()];
+    if (!g || xs.length !== g.n) { begin(); return; }
+    const span = g.x1 - g.x0;
+    if (xs.length >= 2) {  // pinch: the time under the fingers' middle stays under it
+      const dist = Math.abs(xs[0] - xs[1]);
+      if (dist < 10 || g.dist < 10) return;
+      const ns = span * (g.dist / dist), mid = (xs[0] + xs[1]) / 2;
+      const a = g.anchor - ((mid - g.left) / g.width) * ns;
+      setZoom(key(), el.__base, a, a + ns);
+    } else {  // drag: move the shown span
+      const a = g.x0 - ((xs[0] - g.cx) / g.width) * span;
+      setZoom(key(), el.__base, a, a + span);
+    }
+  });
+  const up = (ev) => {
+    if (!down.delete(ev.pointerId)) return;
+    if (!down.size) {
+      gestures.delete(el);
+      if (renderPending && !gestureActive()) { renderPending = false; render(false); }
+    }
+    begin();
+  };
+  el.addEventListener("pointerup", up);
+  el.addEventListener("pointercancel", up);  // a vertical swipe: the page scrolls instead
+  el.addEventListener("lostpointercapture", up);
+  el.addEventListener("dblclick", () => { if (el.__base) setZoom(key(), el.__base, el.__base.x0, el.__base.x1); });
+}
+
 // ---------- charts -------------------------------------------------------------------------------------------
-// One y axis per chart. series: [{name, color, points:[[t,v]], step?}], bands: [{from,to,fill,label}],
-// markers: [{t,v,label}], hlines: [{v,label}]
+// One y axis per chart. series: [{name, color, points:[[t,v]], step?, dash?}], bands: [{from,to,fill,label}],
+// markers: [{t,v,label}], hlines: [{v,label}], zoom: a key shared by the charts that zoom together
+let clipId = 0;
 function lineChart(el, cfg) {
   const W = Math.max(320, el.clientWidth || 800);
   const H = cfg.height || 200;
   const m = { l: 48, r: 16, t: 10, b: 24 };
   const iw = W - m.l - m.r;
   const ih = H - m.t - m.b;
-  const all = [];
-  cfg.series.forEach((s) => s.points.forEach((p) => { if (p[1] != null) all.push(p); }));
-  (cfg.markers || []).forEach((p) => all.push([p.t, p.v]));
-  if (!all.length || cfg.x0 == null) {
+  const every = [];
+  cfg.series.forEach((s) => s.points.forEach((p) => { if (p[1] != null) every.push(p); }));
+  (cfg.markers || []).forEach((p) => every.push([p.t, p.v]));
+  if (!every.length || cfg.x0 == null) {
     el.innerHTML = `<div class="empty">${t("no_data")}</div>`;
     return;
   }
-  const x0 = cfg.x0, x1 = cfg.x1;
+  const zoomed = !!(cfg.zoom && ZOOM[cfg.zoom]);
+  const { x0, x1 } = zoomView(cfg.zoom, { x0: cfg.x0, x1: cfg.x1 });
+  if (cfg.zoom) {
+    el.dataset.zoom = cfg.zoom;
+    el.__cfg = cfg;
+    el.__base = { x0: cfg.x0, x1: cfg.x1 };
+    el.__view = { x0, x1, W, m, iw };
+    el.classList.toggle("zoomed", zoomed);
+    bindZoom(el);
+  }
+  // The y axis fits what is shown (a jump stands out once zoomed in), with each line's points just outside the
+  // edges too: the line runs to them, and a held step value comes from before. All of it when nothing is in view.
+  const seen = [];
+  cfg.series.forEach((s) => {
+    let before = null, after = null;
+    for (const p of s.points) {
+      if (p[1] == null) continue;
+      if (p[0] < x0) before = p;
+      else if (p[0] <= x1) seen.push(p);
+      else { after = p; break; }
+    }
+    if (before) seen.push(before);
+    if (after) seen.push(after);
+  });
+  (cfg.markers || []).forEach((p) => { if (p.t >= x0 && p.t <= x1) seen.push([p.t, p.v]); });
+  const all = seen.length ? seen : every;
   let y0 = cfg.yMin ?? Math.min(...all.map((p) => p[1]), ...(cfg.hlines || []).map((h) => h.v));
   let y1 = cfg.yMax ?? Math.max(...all.map((p) => p[1]), ...(cfg.hlines || []).map((h) => h.v));
   if (y1 - y0 < (cfg.minSpan || 1e-6)) { const c = (y0 + y1) / 2; y0 = c - (cfg.minSpan || 1) / 2; y1 = c + (cfg.minSpan || 1) / 2; }
@@ -328,7 +477,10 @@ function lineChart(el, cfg) {
   const Y = (v) => m.t + ih - ((v - y0) / (y1 - y0)) * ih;
   const ticks = niceTicks(y0, y1, 4);
   const xt = timeTicks(x0, x1, Math.max(2, Math.floor(iw / 110)));
+  // Lines run on past the edges (so they reach them when zoomed in) and are clipped to the plot
+  const clip = `clip${++clipId}`;
   let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(cfg.label || "")}">`;
+  svg += `<defs><clipPath id="${clip}"><rect x="${m.l}" y="${m.t - 2}" width="${iw}" height="${ih + 4}"/></clipPath></defs>`;
   (cfg.bands || []).forEach((b) => {
     const a = Math.max(x0, b.from), z = Math.min(x1, b.to);
     if (z > a) svg += `<rect x="${X(a)}" y="${m.t}" width="${Math.max(1, X(z) - X(a))}" height="${ih}" fill="${b.fill}"><title>${esc(b.label || "")}</title></rect>`;
@@ -344,16 +496,16 @@ function lineChart(el, cfg) {
   cfg.series.forEach((s) => {
     let d = "", pen = false, prev = null;
     s.points.forEach((p) => {
-      if (p[1] == null || p[0] < x0 - 3600 || p[0] > x1) { pen = false; prev = null; return; }
+      if (p[1] == null || p[0] < x0 - 3600 || p[0] > x1 + 3600) { pen = false; prev = null; return; }
       if (prev && p[0] - prev[0] > (cfg.gap || 300)) pen = false;
       if (s.step && pen) d += `L${X(p[0]).toFixed(1)},${Y(prev[1]).toFixed(1)}`;
       d += `${pen ? "L" : "M"}${X(p[0]).toFixed(1)},${Y(p[1]).toFixed(1)}`;
       pen = true; prev = p;
     });
     if (s.step && prev && cfg.stepEnd) d += `L${X(Math.min(x1, prev[0] + cfg.stepEnd)).toFixed(1)},${Y(prev[1]).toFixed(1)}`;
-    svg += `<path class="line" d="${d}" stroke="${s.color}"${s.dash ? ` stroke-dasharray="5 4"` : ""}/>`;
+    svg += `<path class="line" d="${d}" stroke="${s.color}" clip-path="url(#${clip})"${s.dash ? ` stroke-dasharray="5 4"` : ""}/>`;
     if (cfg.endLabels) {
-      const last = [...s.points].reverse().find((p) => p[1] != null && p[0] <= x1);
+      const last = [...s.points].reverse().find((p) => p[1] != null && p[0] <= x1 && p[0] >= x0);
       if (last) ends.push({ x: Math.min(X(last[0]) + 4, W - m.r), y: Y(last[1]) - 6, name: s.name });
     }
   });
@@ -367,7 +519,8 @@ function lineChart(el, cfg) {
   svg += `<line class="cross" x1="0" x2="0" y1="${m.t}" y2="${m.t + ih}" visibility="hidden"/>`;
   svg += `<rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent" class="hit"/>`;
   svg += "</svg>";
-  el.innerHTML = svg;
+  el.innerHTML = svg + (zoomed ? `<button type="button" class="zoomreset">${t("zoom_reset")}</button>` : "");
+  if (zoomed) el.querySelector(".zoomreset").onclick = () => setZoom(cfg.zoom, el.__base, cfg.x0, cfg.x1);
 
   // crosshair + tooltip
   const svgEl = el.querySelector("svg");
@@ -455,7 +608,7 @@ function packButtons() {
 
 function rangeSelect() {
   return `<label class="sub">${t("range")}
-    <select id="range">${[6, 24, 48].map((h) => `<option value="${h}" ${h === cellsHours ? "selected" : ""}>${t("h" + h)}</option>`).join("")}</select></label>`;
+    <select id="range">${[6, 12, 24, 48].map((h) => `<option value="${h}" ${h === cellsHours ? "selected" : ""}>${t("h" + h)}</option>`).join("")}</select></label>`;
 }
 
 const historyLoading = {};  // topic -> the fetch in flight, so state updates meanwhile do not start more
@@ -496,6 +649,7 @@ async function pageCellsAll(view, force) {
   view.innerHTML = `
     <div class="card">
       <div class="packhead">${packButtons()}${rangeSelect()}</div>
+      <p class="sub">${t("zoom_hint")}</p>
       <p class="sub">${t("all_hint")}</p>
       ${toggleLegend([...packs, ...ctrlItems], cellsHidden)}
       <div class="cellcharts">
@@ -508,7 +662,7 @@ async function pageCellsAll(view, force) {
       </div>
     </div>`;
   view.querySelectorAll("[data-pack]").forEach((b) => { b.onclick = () => { cellsPack = b.dataset.pack; render(true); }; });
-  $("#range").onchange = (e) => { cellsHours = +e.target.value; render(false); };
+  $("#range").onchange = (e) => { cellsHours = +e.target.value; delete ZOOM.cells; render(false); };
   view.querySelectorAll("[data-series]").forEach((b) => {
     b.onclick = () => {
       const k = b.dataset.series;
@@ -526,11 +680,11 @@ async function pageCellsAll(view, force) {
   const s = S.settings;
   const socSeries = series(4, true);
   // Direct labels at the line ends only while they can sit apart
-  lineChart($("#c-as"), { x0, x1, unit: "%", yDec: 0, tipDec: 1, yMin: 0, yMax: 100, gap: 300, label: t("soc_pct"),
+  lineChart($("#c-as"), { x0, x1, zoom: "cells", unit: "%", yDec: 0, tipDec: 1, yMin: 0, yMax: 100, gap: 300, label: t("soc_pct"),
     endLabels: socSeries.length <= 4, series: socSeries });
-  lineChart($("#c-av"), { x0, x1, unit: "V", yDec: 2, tipDec: 3, minSpan: 0.05, gap: 300, label: t("cmax_v"),
+  lineChart($("#c-av"), { x0, x1, zoom: "cells", unit: "V", yDec: 2, tipDec: 3, minSpan: 0.05, gap: 300, label: t("cmax_v"),
     endLabels: shown.length <= 4, series: series(2, false) });
-  lineChart($("#c-ad"), { x0, x1, unit: "mV", yDec: 0, minSpan: 10, yMin: 0, gap: 300, label: t("delta_mv"), endLabels: shown.length <= 4,
+  lineChart($("#c-ad"), { x0, x1, zoom: "cells", unit: "mV", yDec: 0, minSpan: 10, yMin: 0, gap: 300, label: t("delta_mv"), endLabels: shown.length <= 4,
     hlines: [{ v: s.watch_mv, label: `${t("need_watch")} ${s.watch_mv} mV` }, { v: s.needed_mv, label: `${t("need_needed")} ${s.needed_mv} mV` }],
     series: series(3, false) });
   if (!force) window.scrollTo(0, scrollY);
@@ -553,6 +707,7 @@ async function pageCells(view, force) {
   view.innerHTML = `
     <div class="card">
       <div class="packhead">${packButtons()}${rangeSelect()}</div>
+      <p class="sub">${t("zoom_hint")}</p>
       ${p.sleeping ? `<p class="notice warn">${t("frozen")}</p>` : ""}
       <div class="cellcharts">
         <p class="charttitle">${t("cell_v")}</p>
@@ -567,18 +722,18 @@ async function pageCells(view, force) {
     </div>
     <div class="card"><h2>${t("delta_full")}</h2>${dailyTable(p)}</div>`;
   view.querySelectorAll("[data-pack]").forEach((b) => { b.onclick = () => { cellsPack = b.dataset.pack; render(true); }; });
-  $("#range").onchange = (e) => { cellsHours = +e.target.value; render(false); };
+  $("#range").onchange = (e) => { cellsHours = +e.target.value; delete ZOOM.cells; render(false); };
   const x1 = S.now, x0 = x1 - cellsHours * 3600;
   const rs = rows.filter((r) => r[0] >= x0);
   const bands = sleepBands(rs);
   const s = S.settings;
-  lineChart($("#c-v"), { x0, x1, bands, unit: "V", yDec: 2, tipDec: 3, minSpan: 0.05, gap: 300, label: t("cell_v"),
+  lineChart($("#c-v"), { x0, x1, zoom: "cells", bands, unit: "V", yDec: 2, tipDec: 3, minSpan: 0.05, gap: 300, label: t("cell_v"),
     series: [{ name: t("cmax"), color: "var(--series-1)", points: rs.map((r) => [r[0], r[2]]) }, { name: t("cmin"), color: "var(--series-2)", points: rs.map((r) => [r[0], r[1]]) }] });
-  lineChart($("#c-d"), { x0, x1, bands, unit: "mV", yDec: 0, minSpan: 10, yMin: 0, gap: 300, label: t("delta_mv"),
+  lineChart($("#c-d"), { x0, x1, zoom: "cells", bands, unit: "mV", yDec: 0, minSpan: 10, yMin: 0, gap: 300, label: t("delta_mv"),
     hlines: [{ v: s.watch_mv, label: `${t("need_watch")} ${s.watch_mv} mV` }, { v: s.needed_mv, label: `${t("need_needed")} ${s.needed_mv} mV` }],
     series: [{ name: t("delta"), color: "var(--series-3)", points: rs.map((r) => [r[0], r[3]]) }],
     markers: (p.delta_daily || []).map((d) => ({ t: d.t, v: d.mv, label: `${t("at_full")}: ${d.mv} mV (${d.date})` })) });
-  lineChart($("#c-s"), { x0, x1, bands, unit: "%", yDec: 0, yMin: 0, yMax: 100, gap: 300, height: 140, label: t("soc_pct"),
+  lineChart($("#c-s"), { x0, x1, zoom: "cells", bands, unit: "%", yDec: 0, yMin: 0, yMax: 100, gap: 300, height: 140, label: t("soc_pct"),
     series: [{ name: t("soc"), color: "var(--series-1)", points: rs.map((r) => [r[0], r[4]]) }] });
   if (!force) window.scrollTo(0, scrollY);
 }
@@ -755,6 +910,7 @@ function pageBalancing(view) {
     </div>
     <div class="card">
       ${fc && fc.error ? `<p class="notice warn">${esc(t("forecast_err", fc.error))}</p>` : ""}
+      <p class="sub">${t("zoom_hint")}</p>
       <p class="charttitle">${t("price")}${fc && fc.price_source ? ` <span class="sub">· ${esc(t("price_src", fc.price_source))}</span>` : ""}</p>
       ${legend([{ name: t("price"), color: "var(--series-1)" }, { name: t("window"), color: "var(--band-window)", box: true }])}
       <div class="chart" id="c-price"></div>
@@ -797,10 +953,10 @@ function pageBalancing(view) {
     const bands = w ? [{ from: Date.parse(w.start) / 1000, to: Date.parse(w.end) / 1000, fill: "var(--band-window)", label: `${t("window")}: ${plan.name}` }] : [];
     const lastRate = fc.rates[fc.rates.length - 1][0];
     const stepEnd = fc.rates_end && fc.rates_end > lastRate ? Math.min(3600, fc.rates_end - lastRate) : 1800;
-    lineChart($("#c-price"), { x0, x1, bands, unit: "øre", yDec: 0, tipDec: 1, gap: 3700, step: true, stepEnd, label: t("price"),
+    lineChart($("#c-price"), { x0, x1, zoom: "balancing", bands, unit: "øre", yDec: 0, tipDec: 1, gap: 3700, step: true, stepEnd, label: t("price"),
       hlines: w ? [{ v: w.threshold, label: `${t("threshold")} ${num(w.threshold, 0)}` }] : [],
       series: [{ name: t("price"), color: "var(--series-1)", points: fc.rates, step: true }] });
-    lineChart($("#c-soc"), { x0, x1, bands, unit: "kWh", yDec: 0, tipDec: 1, yMin: 0, gap: 3700, height: 160, label: t("soc_fc"),
+    lineChart($("#c-soc"), { x0, x1, zoom: "balancing", bands, unit: "kWh", yDec: 0, tipDec: 1, yMin: 0, gap: 3700, height: 160, label: t("soc_fc"),
       hlines: fc.soc_max_kwh ? [{ v: fc.soc_max_kwh, label: `max ${num(fc.soc_max_kwh, 1)}` }] : [],
       series: [{ name: "SoC", color: "var(--series-3)", points: fc.soc_kwh }] });
   } else {

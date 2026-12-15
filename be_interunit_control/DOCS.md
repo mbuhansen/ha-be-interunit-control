@@ -39,6 +39,8 @@ stop buttons. The watch and needed thresholds are the same for every type; for L
 ## Pages
 
 - **Overview**: stored energy, capacity online and missing, the controller, and one card per pack.
+- **Zoom** (Cells and Balancing): Ctrl + wheel over a chart, drag to move, double-click to reset; on a phone pinch
+  and drag with one finger. The charts of a page zoom together.
 - **Cells**: highest and lowest cell voltage, cell delta and SoC for the last 6–48 hours. Grey areas are periods when
   the pack slept (balancing). Its values are frozen then and are not used. The dots are the daily delta near full.
   **All** puts every pack in one chart each for SoC, highest cell and delta, to see which pack jumps. Click a name
