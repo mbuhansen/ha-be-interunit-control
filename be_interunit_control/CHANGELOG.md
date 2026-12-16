@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.1
+
+- Overview: hold the mouse over the **i** on the stored energy card to see what the stored, BMS and controller
+  figures are and why the last two differ a little.
+
 ## 0.12.0
 
 - New setting under **Settings → Energy counting**: the controller's SoC minimum (its SoC scaling, 0 by default). With
