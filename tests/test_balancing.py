@@ -144,3 +144,19 @@ def test_a_needed_pack_keeps_its_deadline_but_never_closer_than_a_day():
     assert w is not None and w.end <= deadline
     w, _ = find_window(f, now, 15.0, 46.0, 2.3, s, deadline=now - timedelta(days=1))  # passed
     assert w is not None and w.start <= now + timedelta(hours=24)
+
+
+def test_a_forecast_that_stands_still_holds_until_the_next_point():
+    # Predbat leaves out the points while the value is unchanged
+    at = lambda h: NOW + timedelta(hours=h)
+    f = Forecast([], [(at(0), 20.0), (at(1), 46.0), (at(9), 46.0), (at(10), 40.0)], 46.4)
+    assert f.soc_at(at(8.5)) == 46.0  # 7.5 hours after the last point
+    assert f.soc_at(at(-1)) is None
+    assert f.soc_at(at(15)) == 40.0 and f.soc_at(at(17)) is None  # past the end: 6 hours at most
+
+    points = f.soc_points(at(-1), at(48))
+    assert points[0] == (at(0), 20.0) and points[-1] == (at(10), 40.0)
+    assert all(b[0] - a[0] == timedelta(minutes=15) for a, b in zip(points, points[1:]))
+    assert all(v == 46.0 for t, v in points if at(1) <= t < at(10))
+    assert f.soc_points(at(2), at(3))[0] == (at(2), 46.0)  # starts inside a flat stretch
+    assert f.soc_points(at(11), at(20)) == [] and Forecast([], [], None).soc_points(at(0), at(1)) == []

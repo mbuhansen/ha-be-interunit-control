@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.3
+
+- Fixed: the line in the chart of Predbat's SoC forecast was missing where the stored energy stands still for an hour
+  or more. Predbat leaves out those points; they are now filled in.
+- A forecast that stands still for more than 6 hours no longer makes a balancing window look as if it had no forecast.
+
 ## 0.12.2
 
 - Balancing: an **i** on the first card explains its functions: automatic balancing, the charge taper, the rejoin

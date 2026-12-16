@@ -1340,7 +1340,7 @@ class Engine:
         return {
             "rates": [[t.timestamp(), v] for t, v in self.forecast.rates if start <= t <= end],
             "rates_end": rates_end.timestamp() if rates_end else None,
-            "soc_kwh": [[t.timestamp(), v] for t, v in self.forecast.soc_kwh if start <= t <= end][::3],
+            "soc_kwh": [[t.timestamp(), v] for t, v in self.forecast.soc_points(start, end)],
             "soc_end": soc_end.timestamp() if soc_end else None,
             "soc_max_kwh": self.forecast.soc_max_kwh,
             "price_source": self.forecast.price_source,

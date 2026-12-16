@@ -35,7 +35,23 @@ class Forecast:
         return _value_at(self.rates, self._rate_times, t, max_age=timedelta(hours=1))
 
     def soc_at(self, t: datetime) -> float | None:
-        return _value_at(self.soc_kwh, self._soc_times, t, max_age=timedelta(hours=6))
+        """Predbat leaves out points while the value stands still: it holds until the next one, however long."""
+        ended = self.soc_end is not None and t > self.soc_end
+        return _value_at(self.soc_kwh, self._soc_times, t, max_age=timedelta(hours=6) if ended else None)
+
+    def soc_points(self, start: datetime, end: datetime, step: timedelta = timedelta(minutes=15)) -> list[tuple[datetime, float]]:
+        """The forecast of the stored energy for the chart: a point each step, also where Predbat left them out."""
+        if not self.soc_kwh:
+            return []
+        t = max(start, self.soc_kwh[0][0])
+        last = min(end, self.soc_kwh[-1][0])
+        out: list[tuple[datetime, float]] = []
+        while t < last:
+            out.append((t, self.soc_at(t)))
+            t += step
+        if out or t == last:
+            out.append((last, self.soc_at(last)))
+        return out
 
     @property
     def rates_end(self) -> datetime | None:
@@ -49,14 +65,14 @@ class Forecast:
         return self.soc_kwh[-1][0] if self.soc_kwh else None
 
 
-def _value_at(series: list[tuple[datetime, float]], times: list[datetime], t: datetime, max_age: timedelta) -> float | None:
+def _value_at(series: list[tuple[datetime, float]], times: list[datetime], t: datetime, max_age: timedelta | None) -> float | None:
     if not series:
         return None
     i = bisect_right(times, t) - 1
     if i < 0:
         return None
     when, value = series[i]
-    if t - when > max_age:
+    if max_age is not None and t - when > max_age:
         return None
     return value
 
