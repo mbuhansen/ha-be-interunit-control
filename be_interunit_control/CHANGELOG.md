@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.2
+
+- Balancing: an **i** on the first card explains its functions: automatic balancing, the charge taper, the rejoin
+  assist and abort all.
+- Fixed: the mark "Balance at next charge" on a pack was squeezed into a small circle (from 0.12.1).
+
 ## 0.12.1
 
 - Overview: hold the mouse over the **i** on the stored energy card to see what the stored, BMS and controller

@@ -17,10 +17,15 @@ const T = {
     soc: "SoC", capacity: "Brugbar kapacitet", energy: "Lagret", delta_full: "Delta ved fuld", delta_now: "Delta nu",
     voltage: "Spænding", power: "Effekt", gap: "Spændingsforskel", last_bal: "Sidst balanceret", need: "Behov",
     source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "BMS ved fuld", src_counted: "talt mellem fuld og inverterens minimum", anchor_soc: "foreløbig, fra SoC", anchor_bms: "kalibreret til BMS", calib: "Kalibrér lagret energi til BMS", calib_hint: "Sætter den talte energi til BMS'ens værdi for alle pakker, der er online. Den lærte kapacitet røres ikke. Bedst når batteriet har hvilet lidt.", calib_confirm: "Sæt lagret energi til BMS'ens værdi for alle pakker, der er online?", calib_done: "Kalibreret til BMS", anchor_full: "inverterens maksimum", bms_cmp: "BMS {0} kWh · afvigelse {1} kWh", ctrl_cmp: "controller {0} kWh · afvigelse {1} kWh",
-    info_label: "Forklaring af tallene",
+    info_label: "Forklaring",
     info_stored: "Lagret energi: appens egen optælling af strømmen ind og ud af pakkerne.",
     info_bms: "BMS: hver pakkes SoC gange den kapacitet, appen regner med for pakken, lagt sammen.",
     info_ctrl: "Controller: den restenergi i kWh, som pakkernes BMS'er selv oplyser, lagt sammen af controlleren.",
+    info_auto: "Automatisk balancering: starter selv en balancering, når det planlagte vindue åbner, og stopper den igen. Har en pakke ventet 10 minutter på at koble ind, starter den også selv hjælp til ind-kobling, uden at spørge.",
+    info_taper: "Bremse ladning ved fuld: når én pakke er foran de andre nær fuld, sænkes inverterens ladeeffekt gradvist. Den gamle værdi skrives tilbage bagefter.",
+    info_rejoin: "Hjælp ind-kobling: gør pakken med højeste spænding til hovedpakke. Controlleren sættes på pause, alle kontaktorer åbnes, og når der ikke løber strøm, lukker controlleren den højeste pakke ind først. De andre følger via pre-join. Batteriet er helt frakoblet i mindst 10 sekunder.",
+    info_rejoin_when: "Det kræver, at en pakke venter på at koble ind, og at systemet aflader med mindst 300 W. Her på siden spørges der først; knappen i Home Assistant starter med det samme.",
+    info_abort: "Afbryd alt: stopper balancering og hjælp til ind-kobling og lader alle pakker komme ind igen.",
     info_diff: "BMS og controller må gerne afvige lidt fra hinanden: SoC er afrundet, og BMS'erne regner med deres egen kapacitet. Afvigelsen på hver linje er lagret energi minus tallet. Alle tal er på inverterens skala.", anchor_empty: "inverterens minimum", inv_power: "Inverter {0} kW · pakker {1} kW", inv_min: "{0} kWh over minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh over minimum",
     st_online: "Online", st_balancing: "Balancerer", st_offline: "Offline", st_fault: "Fejl", st_paused: "Pauset", fl_auto: "Auto", fl_excluded: "Ikke auto-balancering", fl_next: "Balancér ved næste opladning",
     st_waiting_to_reconnect: "Venter på ind-kobling",
@@ -66,10 +71,15 @@ const T = {
     soc: "SoC", capacity: "Usable capacity", energy: "Stored", delta_full: "Delta at full", delta_now: "Delta now",
     voltage: "Voltage", power: "Power", gap: "Voltage gap", last_bal: "Last balanced", need: "Need",
     source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "BMS at full", src_counted: "counted between full and the inverter's minimum", anchor_soc: "preliminary, from the SoC", anchor_bms: "calibrated to the BMS", calib: "Calibrate stored energy to the BMS", calib_hint: "Sets the counted energy to the BMS's figure for every pack that is online. The learned capacity is not touched. Best when the battery has rested a while.", calib_confirm: "Set stored energy to the BMS's figure for every pack that is online?", calib_done: "Calibrated to the BMS", anchor_full: "inverter's maximum", bms_cmp: "BMS {0} kWh · difference {1} kWh", ctrl_cmp: "controller {0} kWh · difference {1} kWh",
-    info_label: "What the figures mean",
+    info_label: "Explanation",
     info_stored: "Stored energy: the app's own count of the power in and out of the packs.",
     info_bms: "BMS: each pack's SoC times the capacity the app uses for that pack, added up.",
     info_ctrl: "Controller: the remaining energy in kWh the packs' BMSs report themselves, added up by the controller.",
+    info_auto: "Automatic balancing: starts a balancing when the planned window opens and stops it again. When a pack has waited 10 minutes to join, it also starts the rejoin assist, without asking.",
+    info_taper: "Charge taper near full: when one pack is ahead of the others near full, the inverter's charge rate is lowered step by step. The old value is written back afterwards.",
+    info_rejoin: "Rejoin assist: makes the pack with the highest voltage the main pack. The controller is paused, every contactor opens, and once no current flows the controller closes the highest pack first. The others follow by pre-join. The battery is fully disconnected for at least 10 seconds.",
+    info_rejoin_when: "It needs a pack that waits to join, and the system discharging with at least 300 W. This page asks first; the button in Home Assistant starts at once.",
+    info_abort: "Abort all: stops a balancing and the rejoin assist and lets every pack in again.",
     info_diff: "BMS and controller may differ a little: the SoC is rounded, and the BMSs use their own capacity. The difference on each line is the stored energy minus that figure. All figures are on the inverter's scale.", anchor_empty: "inverter's minimum", inv_power: "Inverter {0} kW · packs {1} kW", inv_min: "{0} kWh above the minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh above the minimum",
     st_online: "Online", st_balancing: "Balancing", st_offline: "Offline", st_fault: "Fault", st_paused: "Paused", fl_auto: "Auto", fl_excluded: "No auto balancing", fl_next: "Balance at next charge",
     st_waiting_to_reconnect: "Waiting to reconnect",
@@ -247,7 +257,7 @@ function renderTabs() {
 function render(force) {
   if (!S) return;
   if (tab === "settings" && !force && $("#view").dataset.tab === "settings") return;
-  if (!force && document.querySelector(".info:hover, .info:focus-visible")) return;  // being read: the next push redraws
+  if (!force && document.querySelector(".info-i:hover, .info-i:focus-visible")) return;  // being read: the next push redraws
   // A drag or pinch is under way: not redrawn under the fingers, but once it ends
   if (!force && gestureActive()) { renderPending = true; return; }
   if (force) { gestures.clear(); renderPending = false; }
@@ -258,14 +268,14 @@ function render(force) {
 }
 
 // ---------- overview -----------------------------------------------------------------------------------------
-// The "i" on the stored energy card: shown while the mouse is over it (CSS), or with the keyboard on it
-function storedInfo() {
-  const rows = ["info_stored", "info_bms", "info_ctrl"].map((k) => {
-    const [head, text] = t(k).split(": ");
-    return `<span><b>${esc(head)}:</b> ${esc(text)}</span>`;
+// The "i" in a card's title: its box is shown while the mouse is over it (CSS), or with the keyboard on it.
+// Texts written as "Name: explanation" get the name in bold.
+function infoIcon(id, keys) {
+  const rows = keys.map((k) => {
+    const [, head, text] = /^([^:.]+: )?(.*)$/.exec(t(k));
+    return `<span>${head ? `<b>${esc(head)}</b>` : ""}${esc(text)}</span>`;
   });
-  rows.push(`<span>${esc(t("info_diff"))}</span>`);
-  return `<span class="info" tabindex="0" role="img" aria-label="${esc(t("info_label"))}" aria-describedby="stored-info">i<span class="pop" role="tooltip" id="stored-info">${rows.join("")}</span></span>`;
+  return `<span class="info-i" tabindex="0" role="img" aria-label="${esc(t("info_label"))}" aria-describedby="${id}">i<span class="pop" role="tooltip" id="${id}">${rows.join("")}</span></span>`;
 }
 
 function pageOverview(view) {
@@ -273,7 +283,7 @@ function pageOverview(view) {
   const cmp = S.compare && S.compare.state !== undefined ? `<div class="sub">${esc(t("compare", `${S.compare.state} ${S.compare.unit || ""}`))}</div>` : "";
   view.innerHTML = `
     <div class="row">
-      <div class="card"><h2>${t("stored")}${storedInfo()}</h2><div class="hero">${num(sys.stored_kwh, 1)}<small>kWh</small></div>
+      <div class="card"><h2>${t("stored")}${infoIcon("stored-info", ["info_stored", "info_bms", "info_ctrl", "info_diff"])}</h2><div class="hero">${num(sys.stored_kwh, 1)}<small>kWh</small></div>
         <div class="sub">${sys.stored_soc != null ? num(sys.stored_soc, 0) + " %" : "–"} · ${esc(t("inv_min", num(sys.stored_usable_kwh, 1), num(sys.inverter_min_soc, 0), num(sys.reserve_kwh, 1)))}</div>
         ${sys.bms_kwh != null ? `<div class="sub">${esc(t("bms_cmp", num(sys.bms_kwh, 1), num(sys.bms_diff_kwh, 1)))}</div>` : ""}${sys.controller_kwh != null ? `<div class="sub">${esc(t("ctrl_cmp", num(sys.controller_kwh, 1), num(sys.controller_diff_kwh, 1)))}</div>` : ""}${cmp}
         ${sys.inverter_power_w != null ? `<div class="sub">${esc(t("inv_power", num(sys.inverter_power_w / 1000, 2), num(sys.packs_power_w / 1000, 2)))}</div>` : ""}</div>
@@ -880,7 +890,7 @@ function pageBalancing(view) {
   view.innerHTML = `
     <div class="row">
       <div class="card">
-        <h2>${t("auto")}</h2>
+        <h2>${t("auto")}${infoIcon("functions-info", ["info_auto", "info_taper", "info_rejoin", "info_rejoin_when", "info_abort"])}</h2>
         <label class="switch"><input type="checkbox" id="auto" ${s.auto_balancing ? "checked" : ""}> <span>${s.auto_balancing ? "ON" : "OFF"}</span></label>
         <p class="sub">${t("auto_hint")}</p>
         <h2 style="margin-top:14px">${t("taper")}</h2>

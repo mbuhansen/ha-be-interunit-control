@@ -73,21 +73,22 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; display: grid; gap: 16p
 .packs { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); }
 .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
 .card h2 { font-size: 13px; font-weight: 600; color: var(--text-secondary); margin: 0 0 8px; text-transform: none; }
-.info {
-  position: relative; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
+.info-i {
+  display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
   margin-left: 6px; border: 1px solid currentColor; border-radius: 50%; font: italic 600 11px/1 Georgia, serif;
   cursor: help; vertical-align: 1px;
 }
-.viz-root .card:has(.info) { overflow: visible; }  /* a card scrolls its content: it would cut the box off */
-.info .pop {
-  display: none; position: absolute; top: calc(100% + 6px); left: -60px; z-index: 4; width: min(340px, calc(100vw - 90px));
+.viz-root .card:has(.info-i) { overflow: visible; }  /* a card scrolls its content: it would cut the box off */
+.card h2:has(.info-i) { position: relative; }  /* the box starts at the card's left edge */
+.info-i .pop {
+  display: none; position: absolute; top: calc(100% + 4px); left: 0; z-index: 4; width: min(340px, calc(100vw - 90px));
   padding: 10px 12px; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
   border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18); font: 400 12.5px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   text-align: left; pointer-events: none;
 }
-.info .pop > span { display: block; }
-.info .pop > span + span { margin-top: 6px; }
-.info:hover .pop, .info:focus-visible .pop { display: block; }
+.info-i .pop > span { display: block; }
+.info-i .pop > span + span { margin-top: 6px; }
+.info-i:hover .pop, .info-i:focus-visible .pop { display: block; }
 .card h3 { font-size: 16px; margin: 0; }
 .hero { font-size: 30px; font-weight: 650; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; }
 .hero small { font-size: 15px; font-weight: 500; color: var(--text-secondary); margin-left: 4px; }
