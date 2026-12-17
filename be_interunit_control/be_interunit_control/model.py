@@ -37,6 +37,10 @@ def _today(now: float) -> str:
     return datetime.fromtimestamp(now).strftime("%Y-%m-%d")
 
 
+def _is_balancing(entry: dict[str, Any]) -> bool:
+    return (entry.get("hours") or 0.0) * 3600 >= MIN_BALANCING_S
+
+
 class PackModel:
     def __init__(self, state: dict[str, Any] | None = None) -> None:
         s = state or {}
@@ -56,6 +60,9 @@ class PackModel:
         self.delta_daily: list[dict[str, Any]] = list(s.get("delta_daily", []))
         self.last_balanced: float | None = s.get("last_balanced")
         self.balancing_log: list[dict[str, Any]] = list(s.get("balancing_log", []))
+        for entry in self.balancing_log:
+            if not _is_balancing(entry):  # up to 0.12.3 a short sleep got a rate too
+                entry["rate_mv_h"] = entry["done_early"] = None
         self.sleep_since: float | None = s.get("sleep_since")
         self.sleep_delta_start: float | None = s.get("sleep_delta_start")  # live delta just before it fell asleep
         self.recent_delta: list[list[float]] = []  # the last 10 minutes near full and at rest
@@ -331,8 +338,8 @@ class PackModel:
         start = entry.get("delta_start") if entry.get("delta_start") is not None else entry.get("delta_before")
         end = entry.get("delta_end") if entry.get("delta_end") is not None else entry.get("delta_after")
         hours = entry.get("hours") or 0.0
-        if start is None or end is None or hours < 1.0:
-            return
+        if start is None or end is None or not _is_balancing(entry):
+            return  # in a short sleep the cells only settle: that is no balancing
         entry["rate_mv_h"] = round((start - end) / hours, 2)
         entry["done_early"] = end <= BALANCED_MV  # it may have been balanced before the time ran out: the rate is a minimum
 
@@ -340,7 +347,7 @@ class PackModel:
         """How long the next balancing should run, from the median rate of the last sessions."""
         used = [
             e for e in self.balancing_log
-            if e.get("rate_mv_h") is not None and e["rate_mv_h"] > 0 and (e.get("hours") or 0) * 3600 >= MIN_BALANCING_S
+            if e.get("rate_mv_h") is not None and e["rate_mv_h"] > 0 and _is_balancing(e)
         ][-RATE_SESSIONS:]
         if not used or delta_mv is None:
             return None

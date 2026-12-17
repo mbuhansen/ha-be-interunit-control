@@ -132,7 +132,8 @@ reach full together, and the pack ahead may get too much current at the end. Whi
 with the highest SoC is 3 points above the lowest and its highest cell is at 4.095 V or more, the add-on writes a lower
 charge rate to the inverter (`number.set_value` on **Settings → Charge taper near full → inverter charge rate**):
 first 100 W below the charge power that flows, then 100 W lower a minute while that cell is still at 4.095 V or more
-(held while it is below), never below 400 W per pack. It never raises it again until
+(held while it is below), never below 400 W per pack. The 3 points only count for the start: once it runs, it goes on
+while the highest cell of any pack is at the limit, also when the others have caught up. It never raises it again until
 the controller reports 100 % or the system has discharged for 2 minutes; then the value from before is written back.
 After a restart of the add-on it is written back at once. Every step is in the log.
 

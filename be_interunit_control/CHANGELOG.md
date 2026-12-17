@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.4
+
+- Fixed: the charge taper stopped lowering the charge rate when the pack ahead was no longer 3 points above the lowest.
+  That lead is now only needed to start it. Once it runs, it goes on while the highest cell of any pack is at the limit.
+- Fixed: the balancing history showed a rate (mV/h) for a pack that was only out for a short while. The cells had just
+  settled. A rate now needs at least 6 hours, also for the entries already there. The recommended time never used them.
+
 ## 0.12.3
 
 - Fixed: the line in the chart of Predbat's SoC forecast was missing where the stored energy stands still for an hour

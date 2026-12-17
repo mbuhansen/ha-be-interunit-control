@@ -4,8 +4,8 @@
 // ---------- language ----------------------------------------------------------------------------------------
 const T = {
   da: {
-    taper: "Bremse ladning ved fuld", taper_hint: "Når én pakke er foran de andre og dens højeste celle når grænsen, sættes inverterens ladeeffekt 100 W ned pr. minut, så længe cellen er ved grænsen (aldrig op), til controlleren melder 100 % eller systemet aflader. Så skrives den gamle værdi tilbage.",
-    taper_on: "Aktiv: {0} W (før {1} W), {2} er foran", taper_off: "Ikke aktiv", g_taper: "Bremse ladning ved fuld",
+    taper: "Bremse ladning ved fuld", taper_hint: "Når én pakke er foran de andre og dens højeste celle når grænsen, sættes inverterens ladeeffekt 100 W ned pr. minut, så længe en celle i en af pakkerne er ved grænsen (aldrig op), også når de andre har indhentet den, til controlleren melder 100 % eller systemet aflader. Så skrives den gamle værdi tilbage.",
+    taper_on: "Aktiv: {0} W (før {1} W), højeste celle i {2}", taper_off: "Ikke aktiv", g_taper: "Bremse ladning ved fuld",
     auto_allowed: "Må balancere automatisk", balance_next: "Balancér ved næste opladning",
     monitor: "Cellemonitor", cm_none: "Ingen cellespændinger endnu. Slå \"send alle cellespændinger\" til i MQTT-indstillingerne i Battery-Emulator; de kommer én gang i minuttet.",
     cm_frozen: "Pakken sover (balancerer) og sender ikke: de sidste rigtige værdier vises.", cm_soc_note: "Målt ved {0} % SoC: skævheden er mest retvisende over 90 %.",
@@ -58,8 +58,8 @@ const T = {
     sec: "sek", ago: "{0} siden", never: "aldrig", dir_charge: "opladning", dir_discharge: "afladning",
   },
   en: {
-    taper: "Charge taper near full", taper_hint: "When one pack is ahead of the others and its highest cell reaches the limit, the inverter's charge rate is lowered by 100 W a minute while the cell is at the limit (never raised) until the controller reports 100 % or the system discharges. Then the old value is written back.",
-    taper_on: "Active: {0} W (was {1} W), {2} is ahead", taper_off: "Not active", g_taper: "Charge taper near full",
+    taper: "Charge taper near full", taper_hint: "When one pack is ahead of the others and its highest cell reaches the limit, the inverter's charge rate is lowered by 100 W a minute while a cell in any pack is at the limit (never raised), also once the others have caught up, until the controller reports 100 % or the system discharges. Then the old value is written back.",
+    taper_on: "Active: {0} W (was {1} W), highest cell in {2}", taper_off: "Not active", g_taper: "Charge taper near full",
     auto_allowed: "May balance automatically", balance_next: "Balance at the next charge",
     monitor: "Cell monitor", cm_none: "No cell voltages yet. Turn on \"send all cell voltages\" in Battery-Emulator's MQTT settings; they come once a minute.",
     cm_frozen: "The pack is asleep (balancing) and does not send: the last real values are shown.", cm_soc_note: "Measured at {0} % SoC: the spread tells most above 90 %.",
@@ -145,7 +145,7 @@ const SETTING_GROUPS = [
   ]],
   ["g_taper", [
     ["taper_cell_v", "V", { da: "Højeste celle i pakken foran mindst", en: "Highest cell of the leading pack at least" }],
-    ["taper_lead_pct", "%", { da: "Foran den laveste pakke med mindst", en: "Ahead of the lowest pack by at least" }],
+    ["taper_lead_pct", "%", { da: "Starter når en pakke er foran den laveste med mindst", en: "Starts when a pack is ahead of the lowest by at least" }],
     ["taper_step_w", "W", { da: "Ned pr. minut, mens cellen er ved grænsen", en: "Down a minute while the cell is at the limit" }],
     ["taper_min_w_pack", "W", { da: "Aldrig under pr. pakke", en: "Never below per pack" }],
     ["charge_rate_entity", "", { da: "Inverterens ladeeffekt (entity)", en: "Inverter charge rate (entity)" }],

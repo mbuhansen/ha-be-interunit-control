@@ -297,3 +297,14 @@ def test_a_full_charge_on_the_controllers_scale_ends_at_full_and_never_above():
         p.update_info(info(soc=99.0, remaining=14850.0, power=7500), t)
         m.step(p, t, s)
     assert m.energy_wh <= m.usable_wh(p, t, s.inverter_min_soc, s.scale_factor)
+
+
+def test_a_short_sleep_gets_no_rate_also_in_the_saved_history():
+    short = {"start": T0, "end": T0 + 4320, "hours": 1.2, "delta_before": 16.0, "delta_start": 16.0,
+             "delta_end": 11.0, "delta_after": 11.0, "rate_mv_h": 4.17, "done_early": False}
+    real = {**short, "hours": 6.6, "rate_mv_h": 0.76}
+    m = PackModel({"balancing_log": [short, real]})
+    assert [e["rate_mv_h"] for e in m.balancing_log] == [None, 0.76]
+    PackModel._rate(m.balancing_log[0])
+    assert m.balancing_log[0]["rate_mv_h"] is None and m.balancing_log[0]["delta_end"] == 11.0
+    assert m.recommended_hours(14.0)["sessions"] == 1

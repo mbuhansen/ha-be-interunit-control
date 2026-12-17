@@ -648,10 +648,17 @@ class Engine:
             return leader, lead
         return None
 
+    def _pack_at_cell_limit(self, now: float) -> Pack | None:
+        """The pack with the highest cell, if that cell is at the taper's limit."""
+        packs = [p for p in self.pack_list() if self.status(p, now) == "online" and p.cells_valid and p.cell_max_v is not None]
+        highest = max(packs, key=lambda p: p.cell_max_v or 0.0, default=None)
+        return highest if highest is not None and (highest.cell_max_v or 0.0) >= self.settings.taper_cell_v else None
+
     async def _run_taper(self, now: float) -> None:
-        """Near full, a pack ahead of the others gets the charge rate lowered by one step (100 W) a minute while its
-        highest cell is at the limit, held while it is below, never raised again until the controller reports 100 % or
-        the system discharges; then the rate it had is written back."""
+        """Near full, a pack ahead of the others starts it: the charge rate is lowered by one step (100 W) a minute while
+        the highest cell of any pack is at the limit, held while all are below, never raised again until the controller
+        reports 100 % or the system discharges; then the rate it had is written back. The lead in SoC only counts for
+        the start: the others catch up while the rate is low, and the cell still needs it."""
         s, tp = self.settings, self.taper
         controller = self.controller_of()
         online = bool(controller and controller.online(now))
@@ -684,18 +691,17 @@ class Engine:
                     self.log(f"charge taper: could not write the charge rate back ({tp['restore']:.0f} W), trying again", None, "warning", now)
                 self.dirty = self.urgent = True
                 return
-            found = self._taper_leader(now)
-            if found is None or now - tp.get("step_at", 0.0) < TAPER_EVERY_S or power <= TAPER_CHARGE_W:
+            highest = self._pack_at_cell_limit(now)
+            if highest is None or now - tp.get("step_at", 0.0) < TAPER_EVERY_S or power <= TAPER_CHARGE_W:
                 return
-            leader, lead = found
-            # Gently: one step below the limit, and only while the leading pack is still at the limit voltage
+            # Gently: one step below the limit, and only while a cell is still at the limit voltage
             target = max(floor, tp["limit"] - s.taper_step_w)
             if target < tp["limit"] and await self._write_charge_rate(target):
                 self.log(
-                    f"{leader.name} is ahead ({leader.cell_max_v:.3f} V, +{lead:.1f} %): charge rate {tp['limit']:.0f} → {target:.0f} W",
-                    leader.name, "info", now,
+                    f"{highest.name} is at the cell limit ({highest.cell_max_v:.3f} V): charge rate {tp['limit']:.0f} → {target:.0f} W",
+                    highest.name, "info", now,
                 )
-                tp.update(limit=target, leader=leader.topic)
+                tp.update(limit=target, leader=highest.topic)
                 self.dirty = True
             tp["step_at"] = now
             return

@@ -544,6 +544,26 @@ def test_charge_taper_lowers_gently_only_at_the_limit_and_gives_the_rate_back_at
     run(e, T0 + 2000)
     assert writes[-1][3] == 11900 and e.taper == {}
 
+
+def test_charge_taper_goes_on_when_the_others_catch_up(tmp_path):
+    e, writes = taper_setup(tmp_path)
+    charge(e, T0, power=3050)
+    run(e, T0)
+    assert writes[-1][3] == 2900
+    charge(e, T0 + 70, lead_soc=94.0, power=2900)  # only 2 points ahead now, its cell still at the limit
+    run(e, T0 + 70)
+    assert writes[-1][3] == 2800
+    charge(e, T0 + 140, lead_soc=94.0, lead_cell=4.090, power=2800)  # all cells below: held
+    run(e, T0 + 140)
+    assert len(writes) == 2
+    feed(e, T0 + 210, currents=(10.0, 10.0, 10.0), ctrl_power=2800, ctrl_soc=97.0,
+         **{PACKS[0]: {"soc": 94.0, "cell_max": 4.09, "cell_min": 4.08},
+            PACKS[1]: {"soc": 93.0, "cell_max": 4.096, "cell_min": 4.08},  # another pack's cell is at the limit
+            PACKS[2]: {"soc": 93.0, "cell_max": 4.07, "cell_min": 4.06}})
+    run(e, T0 + 210)
+    assert writes[-1][3] == 2700 and e.taper["restore"] == 11900 and e.taper["leader"] == PACKS[1]
+
+
 def test_charge_taper_needs_a_pack_ahead_and_ends_on_discharge(tmp_path):
     e, writes = taper_setup(tmp_path)
     charge(e, T0, lead_soc=94.0)  # only 1 point ahead of the lowest
