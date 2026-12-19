@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.12.5
+
+- Fixed: the stored energy and the capacity online jumped down and up during the day. A pack was taken out of them the
+  moment it was not in, also for an emulator update or a short MQTT gap. Such a pack is now still counted for 5
+  minutes, with the energy it had.
+- A pack that sleeps in a balancing the add-on started is counted for the balancing hours, as agreed for Predbat, and
+  after Stop balancing while it wakes up and comes back in, at most 2 hours. Not
+  one started on the emulator's own page, not once its emulator is offline, and not while the other packs hold 2 kWh or
+  less above the inverter's minimum (then it stays out for the rest of that balancing).
+- A pack that is held in either way is listed as held on the overview and on the pack-out sensor, which stays on.
+
 ## 0.12.4
 
 - Fixed: the charge taper stopped lowering the charge rate when the pack ahead was no longer 3 points above the lowest.

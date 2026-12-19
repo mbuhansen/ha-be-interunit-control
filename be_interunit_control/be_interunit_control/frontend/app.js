@@ -12,7 +12,7 @@ const T = {
     cm_avg: "Gennemsnit", cm_high: "Højeste", cm_low: "Laveste", cm_sd: "Spredning", cm_measured: "Målt", cm_missing: "{0} celler uden måling", cm_cell: "Celle", cm_module: "modul",
     cm_above: "Over gennemsnit", cm_below: "Under gennemsnit", cm_bal: "Balancerer", cm_table: "Vis som tabel", cm_dev: "Fra gennemsnit (mV)", cm_label: "Cellespændinger for {0}",
     overview: "Oversigt", cells: "Celler", balancing: "Balancering", settings: "Indstillinger", log: "Log",
-    stored: "Lagret energi", online_cap: "Kapacitet online", missing: "Mangler", packs_out: "Pakker ude",
+    stored: "Lagret energi", online_cap: "Kapacitet online", missing: "Mangler", packs_out: "Pakker ude", packs_held: "Ude, men talt med",
     none: "ingen", of_total: "af {0} kWh i alt", reserve: "reserve {0} kWh", compare: "Sammenlign: {0}",
     soc: "SoC", capacity: "Brugbar kapacitet", energy: "Lagret", delta_full: "Delta ved fuld", delta_now: "Delta nu",
     voltage: "Spænding", power: "Effekt", gap: "Spændingsforskel", last_bal: "Sidst balanceret", need: "Behov",
@@ -66,7 +66,7 @@ const T = {
     cm_avg: "Average", cm_high: "Highest", cm_low: "Lowest", cm_sd: "Spread (SD)", cm_measured: "Measured", cm_missing: "{0} cells without a reading", cm_cell: "Cell", cm_module: "module",
     cm_above: "Above average", cm_below: "Below average", cm_bal: "Balancing", cm_table: "Show as table", cm_dev: "From average (mV)", cm_label: "Cell voltages of {0}",
     overview: "Overview", cells: "Cells", balancing: "Balancing", settings: "Settings", log: "Log",
-    stored: "Stored energy", online_cap: "Capacity online", missing: "Missing", packs_out: "Packs out",
+    stored: "Stored energy", online_cap: "Capacity online", missing: "Missing", packs_out: "Packs out", packs_held: "Out, still counted",
     none: "none", of_total: "of {0} kWh in total", reserve: "reserve {0} kWh", compare: "Compare: {0}",
     soc: "SoC", capacity: "Usable capacity", energy: "Stored", delta_full: "Delta at full", delta_now: "Delta now",
     voltage: "Voltage", power: "Power", gap: "Voltage gap", last_bal: "Last balanced", need: "Need",
@@ -290,7 +290,7 @@ function pageOverview(view) {
       <div class="card"><h2>${t("online_cap")}</h2><div class="hero">${num(sys.capacity_online_kwh, 1)}<small>kWh</small></div>
         <div class="sub">${t("of_total", num(sys.capacity_total_kwh, 1))} · ${esc(t("usable_over", num(sys.usable_online_kwh, 1)))}</div></div>
       <div class="card"><h2>${t("missing")}</h2><div class="hero">${num(sys.capacity_missing_kwh, 1)}<small>kWh</small></div>
-        <div class="sub">${t("packs_out")}: ${sys.packs_out.length ? esc(sys.packs_out.join(", ")) : t("none")}</div></div>
+        <div class="sub">${t("packs_out")}: ${sys.packs_out.length ? esc(sys.packs_out.join(", ")) : t("none")}</div>${(sys.packs_held || []).length ? `<div class="sub">${t("packs_held")}: ${esc(sys.packs_held.join(", "))}</div>` : ""}</div>
       ${controllerCard(sys.controller)}
     </div>
     <div class="packs">${S.packs.map(packCard).join("") || `<div class="card empty">${t("no_data")}</div>`}</div>`;

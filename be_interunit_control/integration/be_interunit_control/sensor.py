@@ -62,7 +62,7 @@ SYSTEM = [
          attrs=lambda d: {k: (d.get("system") or {}).get(k) for k in ("bms_kwh", "controller_kwh", "controller_diff_kwh")}),
     Spec("usable_capacity_total", lambda d: (d.get("system") or {}).get("capacity_total_kwh"), **KWH),
     Spec("capacity_missing", lambda d: (d.get("system") or {}).get("capacity_missing_kwh"), **KWH,
-         attrs=lambda d: {"packs_out": (d.get("system") or {}).get("packs_out") or []}),
+         attrs=lambda d: {k: (d.get("system") or {}).get(k) or [] for k in ("packs_out", "packs_held")}),
     Spec("balancing_active", _balancing_active,
          attrs=lambda d: {k: v for k, v in (d.get("session") or {}).items() if k in ("start", "planned_end", "by", "confirmed")}),
     Spec("next_balancing", _next_balancing, device_class=SensorDeviceClass.TIMESTAMP,

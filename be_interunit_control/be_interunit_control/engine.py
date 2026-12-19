@@ -53,6 +53,9 @@ JOIN_GAP_V = 1.5  # the emulator's own limit for letting a pack in
 SYSTEM_CURRENT_A = 3.0
 START_HOLD_S = 120.0  # after a start the figures keep a pack that was in, until its first /info or this long
 HOLD_MAX_OFF_S = 600.0  # but not when the add-on was stopped longer than this
+DROPOUT_HOLD_S = 300.0  # a pack that drops out is still counted in the shown figures this long (Predbat runs every 5 min)
+BALANCING_HOLD_MIN_KWH = 2.0  # a pack balancing for the pilot is counted while the others hold more than this above the minimum
+REJOIN_HOLD_S = 2 * 3600.0  # and after Stop balancing, while it wakes up and comes back in, at most this long
 PACK_IDLE_A = 0.3
 START_STALE_S = 60.0  # a Start balancing that could not be sent within this is dropped
 HELD_RETRY_S = 900.0  # a pack the pilot opened and let in again, still carrying nothing: RESUME again after this
@@ -86,12 +89,15 @@ class Engine:
         for topic, m in (state.get("models") or {}).items():
             self.models[topic] = PackModel(m)
         self.session: dict[str, Any] | None = state.get("session")
+        # A pack whose balancing for the pilot just ended, still counted until it is in again: {"pack", "until", ...}
+        self.rejoin_hold: dict[str, Any] | None = state.get("rejoin_hold")
         self.rejoin = Rejoin(state.get("rejoin"))
         self.events: deque[dict[str, Any]] = deque(state.get("events") or [], maxlen=EVENTS_KEPT)
         history = store.load("history")
         self.history: dict[str, deque[list[Any]]] = {t: deque(v, maxlen=HISTORY_KEPT) for t, v in history.items()}
         self.history_at: dict[str, float] = {}
         self.waiting_since: dict[str, float] = {}
+        self.last_in: dict[str, float] = {}  # when each pack was last seen in (status online): see _held_after_dropout
         self.queue: deque[Command] = deque(
             Command(c["topic"], c["command"], c.get("payload", "PRESS"), c.get("at", 0.0))
             for c in state.get("queue") or []
@@ -163,8 +169,14 @@ class Engine:
         self.store.save(
             "state",
             {
+                # Also the packs held for a drop-out or a balancing: kept through a restart until they are heard
                 "online": [
-                    p.topic for p in self.pack_list() if self._held_at_start(p, now) or self.status(p, now) == "online"
+                    p.topic
+                    for p in self.pack_list()
+                    if self._held_at_start(p, now)
+                    or self.status(p, now) == "online"
+                    or self._held_after_dropout(p, now)
+                    or self._balancing_hold(p, now) is not None
                 ],
                 "online_at": now,
                 "settings": self.settings.to_dict(),
@@ -187,6 +199,7 @@ class Engine:
                 "queue": [c.to_dict() for c in self.queue],
                 "held": self.held,
                 "session_ended": self.session_ended,
+                "rejoin_hold": self.rejoin_hold,
                 "watch_since": self.watch_since,
                 "needed_since": self.needed_since,
                 "taper": self.taper,
@@ -366,6 +379,18 @@ class Engine:
                 self.waiting_since.setdefault(pack.topic, now)
             else:
                 self.waiting_since.pop(pack.topic, None)
+        for pack in self.pack_list():
+            self._mark_in(pack, now)
+
+    def _mark_in(self, pack: Pack, now: float) -> bool:
+        """Note when a pack is in: the shown figures keep it for a short drop-out from then. True if it is in."""
+        if self.status(pack, now) == "online":
+            self.last_in[pack.topic] = now
+            if self.rejoin_hold is not None and self.rejoin_hold.get("pack") == pack.topic:
+                self.rejoin_hold = None  # in again after its balancing
+                self.dirty = True
+            return True
+        return False
 
     def capacity_kwh(self, pack: Pack) -> tuple[float, str]:
         """On Predbat's scale: 0 to 100 %, with the inverter's usual minimum at its share (5 %)."""
@@ -398,34 +423,99 @@ class Engine:
             and 0 <= now - self.started_at < START_HOLD_S
         )
 
+    def _held_after_dropout(self, pack: Pack, now: float) -> bool:
+        """In a moment ago (offline, not heard, paused, fault, waiting): still counted in the shown figures for
+        DROPOUT_HOLD_S, so an emulator update or a short gap does not reach Predbat. Never a pack that is asleep."""
+        last = self.last_in.get(pack.topic)
+        return last is not None and 0 <= now - last < DROPOUT_HOLD_S and not pack.sleeping
+
+    def _balancing_hold(self, pack: Pack, now: float) -> dict[str, Any] | None:
+        """A balancing the pilot started: the pack is still counted in the shown figures while it sleeps within the
+        hours it set, and after Stop balancing while it wakes up and comes back in, at most REJOIN_HOLD_S. Not one
+        started on the emulator's own page, and never once the emulator is offline or not heard. Returns the record
+        that carries the hold (the session, or rejoin_hold once the session has ended), or None."""
+        if not pack.online(now):
+            return None
+        session = self.session
+        if session is not None and session.get("pack") == pack.topic:
+            if session.get("by") == "external" or session.get("planned_end") is None:
+                return None
+            stop_sent = session.get("stop_sent")
+            if stop_sent is None:
+                return session if pack.sleeping and now < session["planned_end"] else None
+            return session if 0 <= now - stop_sent < REJOIN_HOLD_S else None
+        hold = self.rejoin_hold
+        if hold is not None and hold.get("pack") == pack.topic and now < hold.get("until", 0.0):
+            return hold if self.status(pack, now) != "online" else None
+        return None
+
     def system(self, now: float, shown: bool = False) -> dict[str, Any]:
         """shown: for the page and Home Assistant. Right after a start the packs that were in are counted until they
         are heard, and with no pack in the figures are None (unknown), never 0: Predbat would take it as an empty
-        battery. The decisions use the plain figures: only packs that are heard, and 0 without any."""
+        battery. A pack that drops out for a moment, or sleeps in a balancing the pilot started, is still counted
+        there too (packs_held), with the energy it had. The decisions use the plain figures: only packs that are in,
+        and 0 without any."""
         packs = self.pack_list()
-        online_kwh = total_kwh = stored_kwh = bms_kwh = 0.0
-        bms_complete = True
-        out: list[str] = []
+        base = self.settings.inverter_min_soc
+        total_kwh = 0.0
+        # What is really in: the controller only sees these, and the hold for a balancing depends on them
+        in_kwh = in_stored = 0.0
+        counted: list[Pack] = []
+        pending: list[Pack] = []
         for pack in packs:
-            cap, _ = self.capacity_kwh(pack)
-            total_kwh += cap
-            if self.status(pack, now) == "online" or (shown and self._held_at_start(pack, now)):
-                online_kwh += cap
-                energy = self.energy_kwh(pack)
-                if energy is not None:
-                    stored_kwh += energy
-                bms = self.bms_energy_kwh(pack)
-                if bms is None:
-                    bms_complete = False
+            total_kwh += self.capacity_kwh(pack)[0]
+            if self._mark_in(pack, now):
+                counted.append(pack)
+                in_kwh += self.capacity_kwh(pack)[0]
+                in_stored += self.energy_kwh(pack) or 0.0
+            elif shown:
+                pending.append(pack)
+        held: list[str] = []
+        # The others: what is in, held at start or held for a drop-out. A pack held at start is physically in, so the
+        # controller sees it; a short drop-out also counts as the others when the hold for a balancing is weighed
+        others_kwh, others_stored = in_kwh, in_stored
+        for pack in pending:
+            start = self._held_at_start(pack, now)
+            if start or self._held_after_dropout(pack, now):
+                counted.append(pack)
+                cap, energy = self.capacity_kwh(pack)[0], self.energy_kwh(pack) or 0.0
+                others_kwh += cap
+                others_stored += energy
+                if start:
+                    in_kwh += cap
+                    in_stored += energy
                 else:
-                    bms_kwh += bms
+                    held.append(pack.name)
+        for pack in pending:
+            record = None if pack in counted else self._balancing_hold(pack, now)
+            if record is None:
+                continue
+            if others_stored - others_kwh * base / 100.0 > BALANCING_HOLD_MIN_KWH and not record.get("hold_released"):
+                counted.append(pack)
+                held.append(pack.name)
+            elif not record.get("hold_released"):
+                # Released for the rest of this balancing: back and forth around the limit would reach Predbat
+                record["hold_released"] = True
+                self.dirty = True
+                self.log("the other packs are nearly empty: the balancing pack is no longer counted", pack.name, "info", now)
+        online_kwh = stored_kwh = bms_kwh = 0.0
+        bms_complete = True
+        for pack in counted:
+            online_kwh += self.capacity_kwh(pack)[0]
+            energy = self.energy_kwh(pack)
+            if energy is not None:
+                stored_kwh += energy
+            bms = self.bms_energy_kwh(pack)
+            if bms is None:
+                bms_complete = False
             else:
-                out.append(pack.name)
+                bms_kwh += bms
+        out = [p.name for p in packs if p not in counted]
         controller = self.controller_of()
         ctrl_wh = controller.remaining_wh if controller is not None and controller.online(now) else None
         if ctrl_wh is not None and self.settings.controller_min_soc:
             # It is above the real 0 %: add what lies between that and the controller's 0 % (or take it off)
-            ctrl_wh -= online_kwh * 1000.0 * self.settings.controller_min_soc / (100.0 - self.settings.controller_min_soc)
+            ctrl_wh -= in_kwh * 1000.0 * self.settings.controller_min_soc / (100.0 - self.settings.controller_min_soc)
         share = 1.0 - self.settings.inverter_min_soc / 100.0
         reserve = online_kwh * self.settings.inverter_min_soc / 100.0
         known = bool(online_kwh) or not shown
@@ -437,6 +527,7 @@ class Engine:
             "capacity_total_kwh": round(total_kwh, 2),
             "capacity_missing_kwh": round(total_kwh - online_kwh, 2),
             "packs_out": out,
+            "packs_held": held,  # out right now, but still counted: a short drop-out or a balancing the pilot started
             "reserve_kwh": round(reserve, 2) if known else None,  # where the inverter stops: Predbat's reserve
             # What can be taken out above the inverter's minimum
             "usable_online_kwh": round(online_kwh * share, 2) if known else None,
@@ -445,7 +536,8 @@ class Engine:
             "bms_kwh": round(bms_kwh, 2) if bms_complete and online_kwh else None,
             "bms_diff_kwh": round(stored_kwh - bms_kwh, 2) if bms_complete and online_kwh else None,
             "controller_kwh": round(ctrl_wh / 1000.0, 2) if ctrl_wh is not None and known else None,
-            "controller_diff_kwh": round(stored_kwh - ctrl_wh / 1000.0, 2) if ctrl_wh is not None and known else None,
+            # Against what is really in: the controller does not see a pack that is held
+            "controller_diff_kwh": round(in_stored - ctrl_wh / 1000.0, 2) if ctrl_wh is not None and known else None,
             "packs_power_w": round(sum((p.power or 0.0) for p in packs if self.status(p, now) == "online"), 1),
             "inverter_power_w": self.inverter.get("power_w"),
             "inverter_min_soc": self.min_soc(),
@@ -827,8 +919,13 @@ class Engine:
                 self.dirty = True
 
     def _end_session(self, now: float) -> None:
-        if self.session:
-            self.session_ended[self.session["pack"]] = now
+        session = self.session
+        if session:
+            self.session_ended[session["pack"]] = now
+            if session.get("by") != "external" and session.get("confirmed") and not session.get("hold_released"):
+                # Awake again: still counted while it comes back in, until the time left after Stop balancing
+                since = session.get("stop_sent") or now
+                self.rejoin_hold = {"pack": session["pack"], "until": since + REJOIN_HOLD_S}
         self.session = None
 
     def _candidate(self, now: float) -> tuple[Pack, str] | None:
@@ -982,6 +1079,7 @@ class Engine:
     def _start_balancing(self, pack: Pack, by: str, now: float) -> None:
         hours = self.settings.balancing_hours
         self.session = {"pack": pack.topic, "start": now, "planned_end": now + hours * 3600.0, "by": by, "confirmed": False, "stop_sent": None}
+        self.rejoin_hold = None
         self._queue(Command(pack.topic, "STARTBALANCING", "1"), now)
         self.log(f"start balancing for {hours:.0f} h ({by})", pack.name, "info", now)
         self.dirty = True

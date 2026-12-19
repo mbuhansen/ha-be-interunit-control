@@ -145,3 +145,12 @@ When the stored energy has matched the inverter for a few days, point Predbat's 
 minimum (5 %) inside, so Predbat's own reserve lands where the inverter stops. They are unknown while no pack is in
 and unavailable for a moment while the add-on updates. The energy that can be taken out above
 the minimum is the attribute `stored_usable_kwh`.
+
+A pack that drops out for a moment (an emulator update, a short MQTT gap, a pause) is still counted in both for 5
+minutes, with the energy it had, so it does not reach Predbat, which runs every 5 minutes. A pack that sleeps in a
+balancing the add-on started is counted for the balancing hours, as it comes back with its energy, and after Stop
+balancing while it wakes up and comes back in, at most 2 hours. Not a balancing
+started on the emulator's own page, not once its emulator is offline, and not while the other packs hold 2 kWh or
+less above the inverter's minimum: then Predbat would plan on energy the inverter cannot reach, and the pack stays
+out for the rest of that balancing. Such a pack is listed
+as held (attribute `packs_held` on the missing capacity sensor, `held` on the pack-out sensor, which stays on).

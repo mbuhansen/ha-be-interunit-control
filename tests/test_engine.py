@@ -68,6 +68,138 @@ def test_system_counts_only_packs_that_are_in(tmp_path):
     assert s["capacity_missing_kwh"] > 15
 
 
+def test_a_short_drop_out_is_held_in_the_shown_figures_for_five_minutes(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    before = e.snapshot(T0)["system"]
+    # An emulator update: offline for two minutes, then back
+    e.on_mqtt(f"{PACKS[1]}/status", b"offline", T0 + 10)
+    for p in (PACKS[0], PACKS[2]):
+        e.on_mqtt(f"{p}/info", raw(info()), T0 + 120)
+    shown = e.snapshot(T0 + 130)["system"]
+    assert shown["stored_kwh"] == before["stored_kwh"] and shown["capacity_online_kwh"] == before["capacity_online_kwh"]
+    assert shown["packs_out"] == [] and shown["packs_held"] == [PACKS[1]] and shown["capacity_missing_kwh"] == 0
+    assert e.system(T0 + 130)["packs_out"] == [PACKS[1]]  # the decisions only use what is in
+    feed(e, T0 + 140)
+    run(e, T0 + 140)
+    assert e.snapshot(T0 + 140)["system"]["packs_held"] == []
+    # Out for longer: dropped once the five minutes are up
+    e.on_mqtt(f"{PACKS[1]}/status", b"offline", T0 + 150)
+    for p in (PACKS[0], PACKS[2]):
+        e.on_mqtt(f"{p}/info", raw(info()), T0 + 420)
+    assert e.snapshot(T0 + 140 + 299)["system"]["packs_held"] == [PACKS[1]]
+    late = e.snapshot(T0 + 140 + 301)["system"]
+    assert late["packs_out"] == [PACKS[1]] and late["packs_held"] == [] and late["capacity_missing_kwh"] > 15
+
+
+def test_a_pack_balancing_for_the_pilot_stays_counted_within_its_hours(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    full = e.snapshot(T0)["system"]
+    assert e.action("start_balancing", PACKS[0], T0) is None
+    asleep = {PACKS[0]: {"balancing": "Active", "bms": "STANDBY"}}
+    t = T0 + 600  # long past the drop-out hold
+    feed(e, t, **asleep)
+    run(e, t)
+    assert e.session["confirmed"]
+    shown = e.snapshot(t)["system"]
+    assert shown["capacity_online_kwh"] == full["capacity_online_kwh"] and shown["packs_held"] == [PACKS[0]]
+    assert abs(shown["stored_kwh"] - full["stored_kwh"]) < 0.01
+    assert e.system(t)["packs_out"] == [PACKS[0]]
+    # The controller does not see it: its difference is against the packs that are in
+    plain = e.system(t)
+    assert shown["controller_diff_kwh"] == plain["controller_diff_kwh"]
+    # The emulator goes offline: out at once
+    e.on_mqtt(f"{PACKS[0]}/status", b"offline", t + 10)
+    assert e.snapshot(t + 10)["system"]["packs_out"] == [PACKS[0]]
+    e.on_mqtt(f"{PACKS[0]}/status", b"online", t + 20)
+    feed(e, t + 20, **asleep)
+    assert e.snapshot(t + 20)["system"]["packs_held"] == [PACKS[0]]
+    # Another pack's emulator updates: both stay counted, the one updating is part of the others
+    e.on_mqtt(f"{PACKS[1]}/status", b"offline", t + 30)
+    shown = e.snapshot(t + 40)["system"]
+    assert sorted(shown["packs_held"]) == sorted([PACKS[0], PACKS[1]]) and shown["capacity_missing_kwh"] == 0
+    feed(e, t + 50, **asleep)
+    # A restart keeps the held pack until it is heard
+    e.save(t + 50)
+    e2 = Engine(Store(tmp_path), now=t + 60)
+    after = e2.snapshot(t + 61)["system"]
+    assert after["packs_out"] == [] and after["capacity_online_kwh"] == after["capacity_total_kwh"]
+    # The others nearly empty (2 kWh or less above the minimum): no longer counted, also once they are above again
+    saved = {p: e.models[p].energy_wh for p in PACKS[1:]}
+    for p in PACKS[1:]:
+        e.models[p].energy_wh = 900.0
+    assert e.snapshot(t + 50)["system"]["packs_out"] == [PACKS[0]]
+    for p, wh in saved.items():
+        e.models[p].energy_wh = wh
+    assert e.snapshot(t + 51)["system"]["packs_out"] == [PACKS[0]]
+    assert e.session["hold_released"]
+
+
+def _balanced_and_stopped(tmp_path):
+    """A balancing the pilot started, past its hours: Stop balancing has gone out, the pack still sleeps."""
+    e, sent = setup(tmp_path)
+    run(e, T0)
+    assert e.action("start_balancing", PACKS[0], T0) is None
+    asleep = {PACKS[0]: {"balancing": "Active", "bms": "STANDBY"}}
+    feed(e, T0 + 600, **asleep)
+    run(e, T0 + 600)
+    assert e.snapshot(T0 + 600)["system"]["packs_held"] == [PACKS[0]]
+    end = e.session["planned_end"]
+    feed(e, end + 1, **asleep)
+    drain(e, end + 1)
+    assert (PACKS[0], "STOPBALANCING", "1") in sent.commands()
+    return e, end + 40, asleep
+
+
+def _left_out(e, t):
+    """Awake, but left out: the others carry current, it does not and is 15 V higher."""
+    feed(e, t, voltages=(400, 385, 385), currents=(0.0, -10.0, -10.0), ctrl_power=-7700)
+    run(e, t)
+
+
+def test_a_balanced_pack_stays_counted_while_it_wakes_and_comes_back_in(tmp_path):
+    e, t, asleep = _balanced_and_stopped(tmp_path)
+    assert e.snapshot(t)["system"]["packs_held"] == [PACKS[0]]  # still asleep after Stop balancing
+    for i in range(1, 6):  # awake and waiting to come back in
+        _left_out(e, t + i * 60)
+    t += 5 * 60
+    assert e.session is None and e.status(e.packs[PACKS[0]], t) == "waiting_to_reconnect"
+    assert e.snapshot(t)["system"]["packs_held"] == [PACKS[0]]
+    # In again: counted as a normal pack, and the hold is gone
+    feed(e, t + 60)
+    run(e, t + 60)
+    shown = e.snapshot(t + 60)["system"]
+    assert shown["packs_held"] == [] and shown["packs_out"] == [] and e.rejoin_hold is None
+
+
+def test_a_balanced_pack_that_does_not_come_back_in_is_out_after_two_hours(tmp_path):
+    e, t, asleep = _balanced_and_stopped(tmp_path)
+    stop = e.session["stop_sent"]
+    for i in range(1, 6):
+        _left_out(e, t + i * 60)
+    late = stop + 2 * 3600
+    _left_out(e, late - 60)
+    assert e.snapshot(late - 60)["system"]["packs_held"] == [PACKS[0]]
+    _left_out(e, late + 1)
+    assert e.snapshot(late + 1)["system"]["packs_out"] == [PACKS[0]]
+    # A balancing past its hours whose emulator goes offline is out at once
+    e2, t2, _ = _balanced_and_stopped(tmp_path / "b")
+    e2.on_mqtt(f"{PACKS[0]}/status", b"offline", t2)
+    assert e2.snapshot(t2)["system"]["packs_out"] == [PACKS[0]]
+
+
+def test_a_balancing_started_outside_the_pilot_is_not_held(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    t = T0 + 600
+    feed(e, t, **{PACKS[2]: {"balancing": "Active", "bms": "STANDBY"}})
+    run(e, t)
+    assert e.session["by"] == "external"
+    shown = e.snapshot(t)["system"]
+    assert shown["packs_out"] == [PACKS[2]] and shown["packs_held"] == []
+
+
 def test_manual_balancing_one_at_a_time_and_stopped_after_the_hours(tmp_path):
     e, sent = setup(tmp_path)
     run(e, T0)

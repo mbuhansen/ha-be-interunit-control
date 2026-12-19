@@ -22,11 +22,16 @@ class PackOut(PilotEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool:
-        return bool(self.system.get("packs_out"))
+        # A pack that is held (a short drop-out, a balancing the pilot started) is still out, only still counted
+        return bool(self.system.get("packs_out") or self.system.get("packs_held"))
 
     @property
     def extra_state_attributes(self):
-        return {"packs": self.system.get("packs_out") or [], "missing_kwh": self.system.get("capacity_missing_kwh")}
+        return {
+            "packs": self.system.get("packs_out") or [],
+            "held": self.system.get("packs_held") or [],
+            "missing_kwh": self.system.get("capacity_missing_kwh"),
+        }
 
 
 class Recommended(PackEntity, BinarySensorEntity):
