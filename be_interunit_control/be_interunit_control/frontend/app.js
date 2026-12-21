@@ -21,7 +21,7 @@ const T = {
     info_stored: "Lagret energi: appens egen optælling af strømmen ind og ud af pakkerne.",
     info_bms: "BMS: hver pakkes SoC gange den kapacitet, appen regner med for pakken, lagt sammen.",
     info_ctrl: "Controller: den restenergi i kWh, som pakkernes BMS'er selv oplyser, lagt sammen af controlleren.",
-    info_auto: "Automatisk balancering: starter selv en balancering, når det planlagte vindue åbner, og stopper den igen. Har en pakke ventet 10 minutter på at koble ind, starter den også selv hjælp til ind-kobling, uden at spørge.",
+    info_auto: "Automatisk balancering: starter selv en balancering, når det planlagte vindue åbner, og stopper den igen. Har en pakke med højere spænding end de andre ventet 10 minutter på at koble ind, starter den også selv hjælp til ind-kobling, uden at spørge. Det sker først, når systemet har afladet i 15 minutter, og ikke hvis der kommer en opladning inden for 3 timer, som de andre pakker rækker til.",
     info_taper: "Bremse ladning ved fuld: når én pakke er foran de andre nær fuld, sænkes inverterens ladeeffekt gradvist. Den gamle værdi skrives tilbage bagefter.",
     info_rejoin: "Hjælp ind-kobling: gør pakken med højeste spænding til hovedpakke. Controlleren sættes på pause, alle kontaktorer åbnes, og når der ikke løber strøm, lukker controlleren den højeste pakke ind først. De andre følger via pre-join. Batteriet er helt frakoblet i mindst 10 sekunder.",
     info_rejoin_when: "Det kræver, at en pakke venter på at koble ind, og at systemet aflader med mindst 300 W. Her på siden spørges der først; knappen i Home Assistant starter med det samme.",
@@ -38,6 +38,7 @@ const T = {
     would_start: "Vinduet er åbent – ville starte nu (auto er fra).", blocked: "Blokeret: {0}",
     session: "Igangværende balancering", no_session: "Ingen pakke balancerer.", started: "Startet", planned_end: "Planlagt slut",
     by: "Startet af", rejoin_state: "Ind-kobling", phase: "Fase", direction: "Retning", isolated: "Isoleret",
+    rj_wait: "Hjælpen venter", rj_wait_discharge: "til systemet har afladet i 15 minutter", rj_wait_charge: "opladning ventes fra", rj_wait_lasts: "de andre rækker",
     waiting: "Venter", result: "Sidste resultat", price: "Pris (øre/kWh)", soc_fc: "Predbat SoC-prognose (kWh)",
     threshold: "Dyr over", expensive_slots: "Dyre halvtimer", drop: "Fald i vinduet", others: "Andre pakker ved start",
     ends_before: "Slutter før afladning", yes: "ja", no: "nej", history: "Historik",
@@ -75,7 +76,7 @@ const T = {
     info_stored: "Stored energy: the app's own count of the power in and out of the packs.",
     info_bms: "BMS: each pack's SoC times the capacity the app uses for that pack, added up.",
     info_ctrl: "Controller: the remaining energy in kWh the packs' BMSs report themselves, added up by the controller.",
-    info_auto: "Automatic balancing: starts a balancing when the planned window opens and stops it again. When a pack has waited 10 minutes to join, it also starts the rejoin assist, without asking.",
+    info_auto: "Automatic balancing: starts a balancing when the planned window opens and stops it again. When a pack with a higher voltage than the others has waited 10 minutes to join, it also starts the rejoin assist, without asking. Only once the system has discharged for 15 minutes, and not when a charge comes within 3 hours that the other packs last until.",
     info_taper: "Charge taper near full: when one pack is ahead of the others near full, the inverter's charge rate is lowered step by step. The old value is written back afterwards.",
     info_rejoin: "Rejoin assist: makes the pack with the highest voltage the main pack. The controller is paused, every contactor opens, and once no current flows the controller closes the highest pack first. The others follow by pre-join. The battery is fully disconnected for at least 10 seconds.",
     info_rejoin_when: "It needs a pack that waits to join, and the system discharging with at least 300 W. This page asks first; the button in Home Assistant starts at once.",
@@ -92,6 +93,7 @@ const T = {
     would_start: "The window is open – would start now (auto is off).", blocked: "Blocked: {0}",
     session: "Balancing in progress", no_session: "No pack is balancing.", started: "Started", planned_end: "Planned end",
     by: "Started by", rejoin_state: "Rejoin", phase: "Phase", direction: "Direction", isolated: "Isolated",
+    rj_wait: "The assist waits", rj_wait_discharge: "until the system has discharged for 15 minutes", rj_wait_charge: "a charge is expected from", rj_wait_lasts: "the others last until then",
     waiting: "Waiting", result: "Last result", price: "Price (øre/kWh)", soc_fc: "Predbat SoC forecast (kWh)",
     threshold: "Expensive above", expensive_slots: "Expensive half hours", drop: "Drop in the window", others: "Other packs at start",
     ends_before: "Ends before discharge", yes: "yes", no: "no", history: "History",
@@ -936,6 +938,7 @@ function pageBalancing(view) {
           ${rj.direction ? `<dt>${t("direction")}</dt><dd>${t("dir_" + rj.direction)}</dd>` : ""}
           ${rj.isolated && rj.isolated.length ? `<dt>${t("isolated")}</dt><dd>${esc(rj.isolated.map(packName).join(", "))}</dd>` : ""}
           <dt>${t("waiting")}</dt><dd>${rj.waiting && rj.waiting.length ? esc(rj.waiting.join(", ")) : t("none")}</dd>
+          ${rj.wait ? `<dt>${t("rj_wait")}</dt><dd>${rj.wait.why === "charge" ? `${t("rj_wait_charge")} ${fmtTime(rj.wait.at)}, ${t("rj_wait_lasts")}` : rj.wait.why === "refused" ? esc(rj.wait.text) : t("rj_wait_discharge")}</dd>` : ""}
           ${rj.result ? `<dt>${t("result")}</dt><dd>${esc(rj.result)}</dd>` : ""}</dl>
         ${S.queue && S.queue.length ? `<p class="sub">${t("queue")}: ${esc(S.queue.map((c) => `${packName(c.topic)} ${c.command}`).join(" → "))}</p>` : ""}
       </div>

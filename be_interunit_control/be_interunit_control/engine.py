@@ -11,16 +11,16 @@ import json
 import logging
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from statistics import median
 from typing import Any, Awaitable, Callable
 
 from . import VERSION
-from .balancing import Forecast, check_window, find_window, parse_open_spot, parse_series, price_threshold
+from .balancing import Forecast, check_window, find_window, next_charge, parse_open_spot, parse_series, price_threshold
 from .model import PackModel
 from .pack import Pack
 from .profiles import PROFILES
-from .rejoin import Command, PackView, Rejoin, restore_all
+from .rejoin import CONTROLLER_GONE_S, DISCHARGE_W, Command, PackView, Rejoin, restore_all
 from .settings import Settings
 from .store import Store
 
@@ -50,12 +50,19 @@ STOP_HOLD_S = 120.0  # for this long
 STOP_SOC_MARGIN = 0.5  # the controller's SoC (what the inverter sees) this close to the limit
 STOP_REARM_SOC = 2.0  # a new stop at the same limit counts once the SoC has been this far from it
 JOIN_GAP_V = 1.5  # the emulator's own limit for letting a pack in
+JOINED_GAP_V = 0.5  # this close to the packs on the DC bus, for WAITING_S, a pack without current is in too
+ABOVE_S = 600.0  # a pack is above the others once it has been so this long: a load makes their voltage sag for a while
+REJOIN_DISCHARGE_S = 900.0  # auto: the system has discharged this long, at least DISCHARGE_W on average
+REJOIN_CHARGE_W = 150.0  # charging above this starts that time over
+REJOIN_CHARGE_WITHIN = timedelta(hours=3)  # auto: a charge that starts within this is waited for, if the others last
+REJOIN_CHARGE_KWH = 1.0  # a charge: Predbat's forecast of the stored energy rises more than this
 SYSTEM_CURRENT_A = 3.0
 START_HOLD_S = 120.0  # after a start the figures keep a pack that was in, until its first /info or this long
 HOLD_MAX_OFF_S = 600.0  # but not when the add-on was stopped longer than this
-DROPOUT_HOLD_S = 300.0  # a pack that drops out is still counted in the shown figures this long (Predbat runs every 5 min)
-BALANCING_HOLD_MIN_KWH = 2.0  # a pack balancing for the pilot is counted while the others hold more than this above the minimum
-REJOIN_HOLD_S = 2 * 3600.0  # and after Stop balancing, while it wakes up and comes back in, at most this long
+DROPOUT_HOLD_S = 300.0  # a pack that goes offline is still counted in the shown figures this long (Predbat runs every 5 min)
+ERROR_HOLD_S = 600.0  # and one that reports an error this long: an emulator update may give one for a while
+OTHERS_MIN_KWH = 2.0  # one asleep, paused or waiting above the others is counted while they hold more than this above the minimum
+OTHERS_LOW_S = 60.0  # for this long: right after an outage not every pack has been heard
 PACK_IDLE_A = 0.3
 START_STALE_S = 60.0  # a Start balancing that could not be sent within this is dropped
 HELD_RETRY_S = 900.0  # a pack the pilot opened and let in again, still carrying nothing: RESUME again after this
@@ -89,15 +96,27 @@ class Engine:
         for topic, m in (state.get("models") or {}).items():
             self.models[topic] = PackModel(m)
         self.session: dict[str, Any] | None = state.get("session")
-        # A pack whose balancing for the pilot just ended, still counted until it is in again: {"pack", "until", ...}
-        self.rejoin_hold: dict[str, Any] | None = state.get("rejoin_hold")
+        # Packs out of reach, no longer counted in the shown figures until they carry current again: see system()
+        self.released: set[str] = set(state.get("released") or [])
         self.rejoin = Rejoin(state.get("rejoin"))
         self.events: deque[dict[str, Any]] = deque(state.get("events") or [], maxlen=EVENTS_KEPT)
         history = store.load("history")
         self.history: dict[str, deque[list[Any]]] = {t: deque(v, maxlen=HISTORY_KEPT) for t, v in history.items()}
         self.history_at: dict[str, float] = {}
         self.waiting_since: dict[str, float] = {}
-        self.last_in: dict[str, float] = {}  # when each pack was last seen in (status online): see _held_after_dropout
+        self.on_bus: set[str] = set()  # carried current when it last could: in, also while nothing flows
+        self.joined_since: dict[str, float] = {}  # without current, but at the voltage of the packs on the bus
+        self.above_since: dict[str, float] = {}  # its voltage above that of the packs on the bus
+        self.paused_since: dict[str, float] = {}
+        self.errored: set[str] = set()  # not available since an error, also while its emulator restarts after it
+        self.others_low_since: float | None = None
+        self.discharge: deque[tuple[float, float]] = deque()  # (time, W) of the controller since it last charged
+        self.rejoin_wait: dict[str, Any] | None = None  # why the automatic rejoin assist waits, for the page
+        # When each pack was last online without an error, and the ones past the hold after that: _held_after_dropout
+        self.last_ok: dict[str, float] = {
+            k: float(v) for k, v in (state.get("last_ok") or {}).items() if isinstance(v, (int, float))
+        }
+        self.dropped: set[str] = set(state.get("dropped") or [])
         self.queue: deque[Command] = deque(
             Command(c["topic"], c["command"], c.get("payload", "PRESS"), c.get("at", 0.0))
             for c in state.get("queue") or []
@@ -143,6 +162,9 @@ class Engine:
         was_in, was_at = state.get("online"), state.get("online_at")
         fresh = isinstance(was_at, (int, float)) and 0 <= self.started_at - was_at <= HOLD_MAX_OFF_S
         self.in_at_stop: set[str] = set(was_in) if fresh and isinstance(was_in, list) else set()
+        # Of those, the ones on the bus: the controller sees only them
+        self.on_bus_at_stop: set[str] = self.in_at_stop & set(state.get("on_bus", was_in) or [])
+        self.on_bus |= self.on_bus_at_stop
         self.dirty = False
         self.publisher: Publisher | None = None
         self.notifier: Notifier | None = None
@@ -169,15 +191,20 @@ class Engine:
         self.store.save(
             "state",
             {
-                # Also the packs held for a drop-out or a balancing: kept through a restart until they are heard
+                # The packs counted in the shown figures: kept through a restart until they are heard
                 "online": [
                     p.topic
                     for p in self.pack_list()
-                    if self._held_at_start(p, now)
-                    or self.status(p, now) == "online"
-                    or self._held_after_dropout(p, now)
-                    or self._balancing_hold(p, now) is not None
+                    if p.topic not in self.released
+                    and (self._held_at_start(p, now) or self._available(p, now) or self._held_after_dropout(p, now))
                 ],
+                "on_bus": [
+                    p.topic
+                    for p in self.pack_list()
+                    if (self._held_at_start(p, now) and p.topic in self.on_bus_at_stop) or self.status(p, now) == "online"
+                ],
+                "last_ok": self.last_ok,
+                "dropped": sorted(self.dropped),
                 "online_at": now,
                 "settings": self.settings.to_dict(),
                 "packs": {
@@ -199,7 +226,7 @@ class Engine:
                 "queue": [c.to_dict() for c in self.queue],
                 "held": self.held,
                 "session_ended": self.session_ended,
-                "rejoin_hold": self.rejoin_hold,
+                "released": sorted(self.released),
                 "watch_since": self.watch_since,
                 "needed_since": self.needed_since,
                 "taper": self.taper,
@@ -351,45 +378,96 @@ class Engine:
         return "online"
 
     def voltage_gap(self, pack: Pack, now: float) -> float | None:
+        """To the packs that carry current: they are on the DC bus. While none does, to those that did last, else to
+        all the others."""
         others = [
-            p.voltage
+            p
             for p in self.pack_list()
             if p.topic != pack.topic and p.voltage is not None and p.online(now) and not p.sleeping and not p.paused
         ]
-        if pack.voltage is None or not others:
+        bus = [p for p in others if self._carries(p)] or [p for p in others if p.topic in self.on_bus]
+        volts = [p.voltage for p in bus or [p for p in others if not p.faulted]]
+        if pack.voltage is None or not volts:
             return None
-        return round(pack.voltage - median(others), 2)
+        return round(pack.voltage - median(volts), 2)
+
+    @staticmethod
+    def _carries(pack: Pack) -> bool:
+        return abs(pack.current or 0.0) >= PACK_IDLE_A
 
     def _waiting(self, now: float) -> list[str]:
         """Packs that have looked left out long enough to count as waiting to reconnect."""
         return [t for t, since in self.waiting_since.items() if t in self.packs and now - since >= WAITING_S]
 
     def _update_waiting(self, now: float) -> None:
-        """A pack is left out when the others carry current and it does not, or its voltage is too far off."""
+        """A pack is left out when the others carry current and it does not, or its voltage is too far off. Once it
+        counts as waiting it stays so until it carries current itself, or has the voltage of the packs on the bus for a
+        while: a small or varying load proves nothing."""
         for pack in self.pack_list():
-            if not pack.online(now) or pack.sleeping or pack.paused or pack.faulted:
-                self.waiting_since.pop(pack.topic, None)
-                continue
-            others = [p for p in self.pack_list() if p.topic != pack.topic and p.online(now) and not p.sleeping and not p.paused]
-            others_current = sum(abs(p.current or 0.0) for p in others)
-            idle = abs(pack.current or 0.0) < PACK_IDLE_A
-            gap = self.voltage_gap(pack, now)
-            out = idle and ((others_current > SYSTEM_CURRENT_A) or (gap is not None and abs(gap) > JOIN_GAP_V))
-            if out:
-                self.waiting_since.setdefault(pack.topic, now)
+            self._mark_ok(pack, now)
+            topic = pack.topic
+            if pack.paused:
+                self.paused_since.setdefault(topic, now)
             else:
-                self.waiting_since.pop(pack.topic, None)
-        for pack in self.pack_list():
-            self._mark_in(pack, now)
+                self.paused_since.pop(topic, None)
+            if not pack.online(now) or pack.sleeping or pack.paused or pack.faulted:
+                for since in (self.waiting_since, self.joined_since, self.above_since):
+                    since.pop(topic, None)
+                self.on_bus.discard(topic)
+                continue
+            gap = self.voltage_gap(pack, now)
+            if gap is not None and gap > JOIN_GAP_V:
+                self.above_since.setdefault(topic, now)
+            else:
+                self.above_since.pop(topic, None)
+            if self._carries(pack):
+                self._mark_in(topic)
+                continue
+            others = [p for p in self.pack_list() if p.topic != topic and p.online(now) and not p.sleeping and not p.paused]
+            others_current = sum(abs(p.current or 0.0) for p in others)
+            if gap is not None and abs(gap) <= JOINED_GAP_V and others_current <= SYSTEM_CURRENT_A:
+                if now - self.joined_since.setdefault(topic, now) >= WAITING_S:
+                    self._mark_in(topic)
+                    continue
+            else:
+                self.joined_since.pop(topic, None)
+            if self.status(pack, now) == "waiting_to_reconnect":
+                self.on_bus.discard(topic)
+                continue
+            # At rest the voltage says nothing about a pack that was in: the ones that wait may be far below it
+            loaded = any(self._carries(p) for p in others)
+            off = gap is not None and abs(gap) > JOIN_GAP_V and (loaded or topic not in self.on_bus)
+            if others_current > SYSTEM_CURRENT_A or off:
+                self.waiting_since.setdefault(topic, now)
+            else:
+                self.waiting_since.pop(topic, None)
 
-    def _mark_in(self, pack: Pack, now: float) -> bool:
-        """Note when a pack is in: the shown figures keep it for a short drop-out from then. True if it is in."""
-        if self.status(pack, now) == "online":
-            self.last_in[pack.topic] = now
-            if self.rejoin_hold is not None and self.rejoin_hold.get("pack") == pack.topic:
-                self.rejoin_hold = None  # in again after its balancing
-                self.dirty = True
+    def _mark_in(self, topic: str) -> None:
+        self.on_bus.add(topic)
+        self.waiting_since.pop(topic, None)
+        if topic in self.released:
+            self.released.discard(topic)
+            self.dirty = True
+
+    def _above(self, pack: Pack, now: float) -> bool:
+        since = self.above_since.get(pack.topic)
+        return since is not None and now - since >= ABOVE_S
+
+    @staticmethod
+    def _available(pack: Pack, now: float) -> bool:
+        """Its energy is there, in or not: only a pack that is offline, reports an error or has no battery to read
+        (its emulator just started, or the battery does not answer) is really out."""
+        return pack.online(now) and not pack.faulted and (pack.sleeping or (pack.voltage is not None and pack.soc is not None))
+
+    def _mark_ok(self, pack: Pack, now: float) -> bool:
+        """Note when a pack is available: the shown figures keep it for a while from then."""
+        if self._available(pack, now):
+            self.last_ok[pack.topic] = now
+            self.dropped.discard(pack.topic)
+            self.errored.discard(pack.topic)
             return True
+        if pack.faulted:
+            self.errored.add(pack.topic)
         return False
 
     def capacity_kwh(self, pack: Pack) -> tuple[float, str]:
@@ -424,80 +502,91 @@ class Engine:
         )
 
     def _held_after_dropout(self, pack: Pack, now: float) -> bool:
-        """In a moment ago (offline, not heard, paused, fault, waiting): still counted in the shown figures for
-        DROPOUT_HOLD_S, so an emulator update or a short gap does not reach Predbat. Never a pack that is asleep."""
-        last = self.last_in.get(pack.topic)
-        return last is not None and 0 <= now - last < DROPOUT_HOLD_S and not pack.sleeping
+        """Offline (or not heard) or with an error only since a moment ago: still counted in the shown figures for
+        DROPOUT_HOLD_S or ERROR_HOLD_S, so an emulator update or a short gap does not reach Predbat. Once past it,
+        it stays out until it is available again."""
+        last = self.last_ok.get(pack.topic)
+        if last is None or pack.topic in self.dropped or self._available(pack, now):
+            return False
+        if 0 <= now - last < (ERROR_HOLD_S if pack.topic in self.errored else DROPOUT_HOLD_S):
+            return True
+        self.dropped.add(pack.topic)
+        return False
 
-    def _balancing_hold(self, pack: Pack, now: float) -> dict[str, Any] | None:
-        """A balancing the pilot started: the pack is still counted in the shown figures while it sleeps within the
-        hours it set, and after Stop balancing while it wakes up and comes back in, at most REJOIN_HOLD_S. Not one
-        started on the emulator's own page, and never once the emulator is offline or not heard. Returns the record
-        that carries the hold (the session, or rejoin_hold once the session has ended), or None."""
-        if not pack.online(now):
-            return None
-        session = self.session
-        if session is not None and session.get("pack") == pack.topic:
-            if session.get("by") == "external" or session.get("planned_end") is None:
-                return None
-            stop_sent = session.get("stop_sent")
-            if stop_sent is None:
-                return session if pack.sleeping and now < session["planned_end"] else None
-            return session if 0 <= now - stop_sent < REJOIN_HOLD_S else None
-        hold = self.rejoin_hold
-        if hold is not None and hold.get("pack") == pack.topic and now < hold.get("until", 0.0):
-            return hold if self.status(pack, now) != "online" else None
-        return None
+    def _out_of_reach(self, pack: Pack, now: float) -> bool:
+        """Asleep, paused or waiting above the others: the inverter stops at their minimum before it gets to this
+        energy. A pack waiting below them comes in as they are discharged."""
+        if pack.sleeping:
+            return True
+        if pack.paused:  # not for a short pause
+            return now - self.paused_since.get(pack.topic, now) >= DROPOUT_HOLD_S
+        return self.status(pack, now) == "waiting_to_reconnect" and self._above(pack, now)
 
     def system(self, now: float, shown: bool = False) -> dict[str, Any]:
         """shown: for the page and Home Assistant. Right after a start the packs that were in are counted until they
         are heard, and with no pack in the figures are None (unknown), never 0: Predbat would take it as an empty
-        battery. A pack that drops out for a moment, or sleeps in a balancing the pilot started, is still counted
-        there too (packs_held), with the energy it had. The decisions use the plain figures: only packs that are in,
-        and 0 without any."""
+        battery. There a pack is counted as long as it is available, also while it balances or waits to come in, and
+        for a moment after it is not (packs_held), with the energy it had. The decisions use the plain figures: only
+        packs that are in, and 0 without any."""
         packs = self.pack_list()
         base = self.settings.inverter_min_soc
         total_kwh = 0.0
-        # What is really in: the controller only sees these, and the hold for a balancing depends on them
+        # What is really in: the controller only sees these, and the decisions depend on them
         in_kwh = in_stored = 0.0
         counted: list[Pack] = []
         pending: list[Pack] = []
         for pack in packs:
             total_kwh += self.capacity_kwh(pack)[0]
-            if self._mark_in(pack, now):
+            available = self._mark_ok(pack, now)
+            # Awake or just heard, a pack looks in for a minute: not in the shown figures if it was out of reach
+            not_yet = shown and (not available or (pack.topic in self.released and not self._carries(pack)))
+            if self.status(pack, now) == "online" and not not_yet:
                 counted.append(pack)
                 in_kwh += self.capacity_kwh(pack)[0]
                 in_stored += self.energy_kwh(pack) or 0.0
             elif shown:
                 pending.append(pack)
         held: list[str] = []
-        # The others: what is in, held at start or held for a drop-out. A pack held at start is physically in, so the
-        # controller sees it; a short drop-out also counts as the others when the hold for a balancing is weighed
+        # The others: all that is counted but the packs out of reach, which depend on them. A pack held at start is
+        # physically in, so the controller sees it
         others_kwh, others_stored = in_kwh, in_stored
+        distant: list[Pack] = []
         for pack in pending:
             start = self._held_at_start(pack, now)
-            if start or self._held_after_dropout(pack, now):
-                counted.append(pack)
-                cap, energy = self.capacity_kwh(pack)[0], self.energy_kwh(pack) or 0.0
-                others_kwh += cap
-                others_stored += energy
-                if start:
-                    in_kwh += cap
-                    in_stored += energy
-                else:
-                    held.append(pack.name)
-        for pack in pending:
-            record = None if pack in counted else self._balancing_hold(pack, now)
-            if record is None:
+            if not (start or self._available(pack, now) or self._held_after_dropout(pack, now)):
                 continue
-            if others_stored - others_kwh * base / 100.0 > BALANCING_HOLD_MIN_KWH and not record.get("hold_released"):
+            if not start and (pack.topic in self.released or self._out_of_reach(pack, now)):
+                distant.append(pack)
+                continue
+            counted.append(pack)
+            cap, energy = self.capacity_kwh(pack)[0], self.energy_kwh(pack) or 0.0
+            others_kwh += cap
+            others_stored += energy
+            if start and pack.topic in self.on_bus_at_stop:
+                in_kwh += cap
+                in_stored += energy
+            else:
+                held.append(pack.name)
+        others_heard = bool(counted)
+        low = others_heard and others_stored - others_kwh * base / 100.0 <= OTHERS_MIN_KWH
+        if shown:
+            self.others_low_since = (self.others_low_since or now) if low and distant else None
+        for pack in distant:
+            if not others_heard:  # nothing to weigh it against, as when it is the first one heard after an outage
+                if pack.topic not in self.released:
+                    counted.append(pack)
+                    held.append(pack.name)
+                continue
+            if pack.topic in self.released:
+                continue
+            if not low or now - (self.others_low_since or now) < OTHERS_LOW_S:
                 counted.append(pack)
                 held.append(pack.name)
-            elif not record.get("hold_released"):
-                # Released for the rest of this balancing: back and forth around the limit would reach Predbat
-                record["hold_released"] = True
+            else:
+                # Until it carries current again: back and forth around the limit would reach Predbat
+                self.released.add(pack.topic)
                 self.dirty = True
-                self.log("the other packs are nearly empty: the balancing pack is no longer counted", pack.name, "info", now)
+                self.log("the other packs are nearly empty: this pack is out of reach and no longer counted", pack.name, "info", now)
         online_kwh = stored_kwh = bms_kwh = 0.0
         bms_complete = True
         for pack in counted:
@@ -527,7 +616,7 @@ class Engine:
             "capacity_total_kwh": round(total_kwh, 2),
             "capacity_missing_kwh": round(total_kwh - online_kwh, 2),
             "packs_out": out,
-            "packs_held": held,  # out right now, but still counted: a short drop-out or a balancing the pilot started
+            "packs_held": held,  # out right now, but still counted: it balances, waits to come in or just dropped out
             "reserve_kwh": round(reserve, 2) if known else None,  # where the inverter stops: Predbat's reserve
             # What can be taken out above the inverter's minimum
             "usable_online_kwh": round(online_kwh * share, 2) if known else None,
@@ -922,10 +1011,6 @@ class Engine:
         session = self.session
         if session:
             self.session_ended[session["pack"]] = now
-            if session.get("by") != "external" and session.get("confirmed") and not session.get("hold_released"):
-                # Awake again: still counted while it comes back in, until the time left after Stop balancing
-                since = session.get("stop_sent") or now
-                self.rejoin_hold = {"pack": session["pack"], "until": since + REJOIN_HOLD_S}
         self.session = None
 
     def _candidate(self, now: float) -> tuple[Pack, str] | None:
@@ -1079,7 +1164,7 @@ class Engine:
     def _start_balancing(self, pack: Pack, by: str, now: float) -> None:
         hours = self.settings.balancing_hours
         self.session = {"pack": pack.topic, "start": now, "planned_end": now + hours * 3600.0, "by": by, "confirmed": False, "stop_sent": None}
-        self.rejoin_hold = None
+        self.released.discard(pack.topic)
         self._queue(Command(pack.topic, "STARTBALANCING", "1"), now)
         self.log(f"start balancing for {hours:.0f} h ({by})", pack.name, "info", now)
         self.dirty = True
@@ -1132,6 +1217,8 @@ class Engine:
         views = self._views(now)
         controller = self.controller_of()
         ctrl_topic = controller.topic if controller else None
+        self._track_discharge(controller, now)
+        self.rejoin_wait = None
         if self.rejoin.active:
             ctrl_online = bool(controller and controller.online(now))
             messages, cmds = self.rejoin.step(views, ctrl_topic, now, ctrl_online)
@@ -1149,11 +1236,52 @@ class Engine:
         r = self.rejoin
         if r.result and r.result != "done" and r.result_at and now - r.result_at < REJOIN_COOLDOWN_S:
             return  # the last one failed: do not loop PAUSE/STOP/RESUME on the controller
-        for pack in self.pack_list():
-            since = self.waiting_since.get(pack.topic)
-            if since is not None and now - since >= REJOIN_AUTO_AFTER_S:
-                self.start_rejoin(pack.topic, now)
-                return
+        # Only for the highest pack: one below the others comes in by the controller's pre-join as they are discharged
+        packs = [p for p in self.pack_list() if p.online(now) and p.voltage is not None]
+        highest = max(packs, key=lambda p: p.voltage or 0.0, default=None)
+        since = self.waiting_since.get(highest.topic) if highest else None
+        if highest and since is not None and now - since >= REJOIN_AUTO_AFTER_S and self._above(highest, now):
+            self.rejoin_wait = self._rejoin_waits(now)
+            if self.rejoin_wait is None:
+                refused = self.start_rejoin(highest.topic, now)
+                self.rejoin_wait = {"why": "refused", "text": refused} if refused else None
+
+    def _track_discharge(self, controller: Pack | None, now: float) -> None:
+        power = controller.power if controller is not None and controller.online(now) else None
+        gone = bool(self.discharge) and not 0 <= now - self.discharge[-1][0] <= CONTROLLER_GONE_S
+        if power is None or power > REJOIN_CHARGE_W or gone:
+            self.discharge.clear()
+        if power is None or power > REJOIN_CHARGE_W:
+            return
+        self.discharge.append((now, power))
+        while len(self.discharge) > 1 and now - self.discharge[1][0] >= REJOIN_DISCHARGE_S:
+            self.discharge.popleft()
+
+    def _discharging_steadily(self) -> bool:
+        d = self.discharge
+        if len(d) < 2 or d[-1][0] - d[0][0] < REJOIN_DISCHARGE_S:
+            return False
+        energy = sum(p0 * (t1 - t0) for (t0, p0), (t1, _) in zip(d, list(d)[1:]))
+        return energy / (d[-1][0] - d[0][0]) <= -DISCHARGE_W
+
+    def _rejoin_waits(self, now: float) -> dict[str, Any] | None:
+        """Why the highest pack is not to be made the main pack yet, or None. While the others charge they come up to
+        it by themselves, and with it alone on the bus the charge would only go into the fullest pack."""
+        inside = [p for p in self.pack_list() if self.status(p, now) == "online"]
+        figures = self.system(now)
+        left = figures["stored_kwh"] - figures["reserve_kwh"]
+        known = bool(inside) and all(self.energy_kwh(p) is not None for p in inside)
+        if known and left <= OTHERS_MIN_KWH:
+            return None  # the others are nearly empty: now, as long as the system discharges (Rejoin.start checks it)
+        if not self._discharging_steadily():
+            return {"why": "discharge"}
+        forecast = self._fresh_forecast(now)
+        if forecast is None or not known:
+            return None
+        charge = next_charge(forecast, datetime.fromtimestamp(now).astimezone(), REJOIN_CHARGE_WITHIN, REJOIN_CHARGE_KWH)
+        if charge is None or left - charge[1] < OTHERS_MIN_KWH:
+            return None  # no charge soon, or the others do not last until it
+        return {"why": "charge", "at": charge[0].timestamp()}
 
     def start_rejoin(self, topic: str, now: float | None = None) -> str | None:
         now = now or time.time()
@@ -1425,7 +1553,7 @@ class Engine:
             "emulators": [p.to_dict(now) for p in self.packs.values() if p.role != "pack"],
             "session": session,
             "plan": self.plan,
-            "rejoin": {**self.rejoin.to_dict(), "waiting": [self.packs[t].name for t in self._waiting(now)]},
+            "rejoin": {**self.rejoin.to_dict(), "waiting": [self.packs[t].name for t in self._waiting(now)], "wait": self.rejoin_wait},
             "forecast": self._forecast_view(now),
             "compare": self.compare,
             "inverter": self.inverter,

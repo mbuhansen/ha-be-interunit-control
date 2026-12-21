@@ -13,7 +13,7 @@ Status: first version, not yet run live.
 1. **Balancing need**: keep an eye on each pack and show when it needs a balancing.
 2. **Usable capacity per pack**: work out the maximum usable kWh of each pack from its MQTT data.
 3. **Capacity for Predbat**: give Predbat the total usable capacity of the packs that are
-   online, and show when a pack is out and its capacity is missing.
+   available (in, balancing or waiting to come in), and show when a pack is out and its capacity is missing.
 4. **Stored energy**: a sensor for the total energy in the packs. The packs' own BMS values
    drift, so this is counted from the energy charged in and taken out.
 
@@ -83,10 +83,10 @@ After one restart of Home Assistant, "BE Interunit Control" shows as discovered 
 
 | Entity | What |
 |---|---|
-| `sensor.be_interunit_control_stored_energy` | kWh in the packs that are in: for Predbat's `soc_kw` |
-| `sensor.be_interunit_control_usable_capacity_online` | kWh capacity of the packs that are in: for Predbat's `soc_max` |
-| `sensor.be_interunit_control_capacity_missing` | capacity of the packs that are out |
-| `binary_sensor.be_interunit_control_pack_out` | a pack is out (attribute: which) |
+| `sensor.be_interunit_control_stored_energy` | kWh in the packs that are available, in or not: for Predbat's `soc_kw` |
+| `sensor.be_interunit_control_usable_capacity_online` | kWh capacity of the packs that are available: for Predbat's `soc_max` |
+| `sensor.be_interunit_control_capacity_missing` | capacity of the packs that are out (offline or error) |
+| `binary_sensor.be_interunit_control_pack_out` | a pack is out, or not in but still counted (attributes: which) |
 | `switch.be_interunit_control_auto_balancing` | let the pilot start balancings and the rejoin assist itself |
 | per pack | usable capacity, delta near full, balancing need, status, voltage gap, start/stop balancing |
 

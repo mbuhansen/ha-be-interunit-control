@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.12.6
+
+- Changed: a pack stays in the stored energy and the capacity online as long as its energy is there, also while it
+  waits to come in, is paused or balances, whoever started it. It is only taken off when its emulator reports an
+  error for 10 minutes or is offline for 5 minutes. The time limits from 0.12.5 for a balancing are gone.
+- As before, a sleeping pack is not counted while the others hold 2 kWh or less above the inverter's minimum. The same
+  now goes for a pack that is paused or waits with a higher voltage than the others.
+- Fixed: with one pack in and two waiting, only one of them was shown as waiting. The voltage is now compared with the
+  packs that carry current, not with others that wait too, and a waiting pack stays so until it carries current or has the
+  voltage of the packs that are in.
+- The automatic rejoin assist only starts for the pack with the highest voltage, once it has been above the others for
+  10 minutes. A short sag under load no longer counts.
+- It also waits until the system has discharged for 15 minutes, so a cloud or a kettle does not start it. And it waits
+  for a charge within 3 hours in Predbat's forecast (sun or a cheap night), as the others come up to the pack by
+  themselves then, unless they would run low before it. The page shows what it waits for.
+- An emulator status of ERROR now counts as a fault, not only the BMS status FAULT.
+
 ## 0.12.5
 
 - Fixed: the stored energy and the capacity online jumped down and up during the day. A pack was taken out of them the

@@ -92,7 +92,7 @@ def test_a_short_drop_out_is_held_in_the_shown_figures_for_five_minutes(tmp_path
     assert late["packs_out"] == [PACKS[1]] and late["packs_held"] == [] and late["capacity_missing_kwh"] > 15
 
 
-def test_a_pack_balancing_for_the_pilot_stays_counted_within_its_hours(tmp_path):
+def test_a_balancing_pack_stays_counted_while_the_others_hold_energy(tmp_path):
     e, _ = setup(tmp_path)
     run(e, T0)
     full = e.snapshot(T0)["system"]
@@ -109,9 +109,9 @@ def test_a_pack_balancing_for_the_pilot_stays_counted_within_its_hours(tmp_path)
     # The controller does not see it: its difference is against the packs that are in
     plain = e.system(t)
     assert shown["controller_diff_kwh"] == plain["controller_diff_kwh"]
-    # The emulator goes offline: out at once
+    # The emulator goes offline for a moment: still counted
     e.on_mqtt(f"{PACKS[0]}/status", b"offline", t + 10)
-    assert e.snapshot(t + 10)["system"]["packs_out"] == [PACKS[0]]
+    assert e.snapshot(t + 10)["system"]["packs_held"] == [PACKS[0]]
     e.on_mqtt(f"{PACKS[0]}/status", b"online", t + 20)
     feed(e, t + 20, **asleep)
     assert e.snapshot(t + 20)["system"]["packs_held"] == [PACKS[0]]
@@ -129,11 +129,16 @@ def test_a_pack_balancing_for_the_pilot_stays_counted_within_its_hours(tmp_path)
     saved = {p: e.models[p].energy_wh for p in PACKS[1:]}
     for p in PACKS[1:]:
         e.models[p].energy_wh = 900.0
-    assert e.snapshot(t + 50)["system"]["packs_out"] == [PACKS[0]]
+    assert e.snapshot(t + 50)["system"]["packs_held"] == [PACKS[0]]  # not at once
+    assert _shown_after_a_minute(e, t + 50)["packs_out"] == [PACKS[0]]
     for p, wh in saved.items():
         e.models[p].energy_wh = wh
-    assert e.snapshot(t + 51)["system"]["packs_out"] == [PACKS[0]]
-    assert e.session["hold_released"]
+    assert e.snapshot(t + 112)["system"]["packs_out"] == [PACKS[0]]
+    # In again and carrying current: counted, and no longer marked
+    feed(e, t + 120, currents=(-1.0, -1.0, -1.0))
+    run(e, t + 120)
+    shown = e.snapshot(t + 120)["system"]
+    assert shown["packs_out"] == [] and shown["packs_held"] == [] and not e.released
 
 
 def _balanced_and_stopped(tmp_path):
@@ -166,30 +171,43 @@ def test_a_balanced_pack_stays_counted_while_it_wakes_and_comes_back_in(tmp_path
     t += 5 * 60
     assert e.session is None and e.status(e.packs[PACKS[0]], t) == "waiting_to_reconnect"
     assert e.snapshot(t)["system"]["packs_held"] == [PACKS[0]]
-    # In again: counted as a normal pack, and the hold is gone
-    feed(e, t + 60)
+    # In again: counted as a normal pack
+    feed(e, t + 60, currents=(-5.0, -5.0, -5.0))
     run(e, t + 60)
     shown = e.snapshot(t + 60)["system"]
-    assert shown["packs_held"] == [] and shown["packs_out"] == [] and e.rejoin_hold is None
+    assert shown["packs_held"] == [] and shown["packs_out"] == []
 
 
-def test_a_balanced_pack_that_does_not_come_back_in_is_out_after_two_hours(tmp_path):
-    e, t, asleep = _balanced_and_stopped(tmp_path)
-    stop = e.session["stop_sent"]
+def test_a_waiting_pack_above_the_others_is_counted_without_a_time_limit_until_they_are_empty(tmp_path):
+    e, t, _ = _balanced_and_stopped(tmp_path)
     for i in range(1, 6):
         _left_out(e, t + i * 60)
-    late = stop + 2 * 3600
-    _left_out(e, late - 60)
-    assert e.snapshot(late - 60)["system"]["packs_held"] == [PACKS[0]]
-    _left_out(e, late + 1)
-    assert e.snapshot(late + 1)["system"]["packs_out"] == [PACKS[0]]
-    # A balancing past its hours whose emulator goes offline is out at once
-    e2, t2, _ = _balanced_and_stopped(tmp_path / "b")
-    e2.on_mqtt(f"{PACKS[0]}/status", b"offline", t2)
-    assert e2.snapshot(t2)["system"]["packs_out"] == [PACKS[0]]
+    late = t + 10 * 3600
+    e.on_mqtt(f"{PACKS[0]}/status", b"offline", late - 10)
+    run(e, late - 10)
+    for i in range(3):
+        _left_out(e, late - 120 + i * 60)
+    assert e.snapshot(late)["system"]["packs_held"] == [PACKS[0]]
+    # The inverter stops at the others' minimum: the pack above them is out of reach
+    for p in PACKS[1:]:
+        e.models[p].energy_wh = 900.0
+    assert e.snapshot(late)["system"]["packs_held"] == [PACKS[0]]  # above them only for a moment: it may be their sag
+    _left_out(e, late + 60)
+    _left_out(e, late + 601)
+    for p in PACKS[1:]:
+        e.models[p].energy_wh = 900.0
+    assert _shown_after_a_minute(e, late + 601)["packs_out"] == [PACKS[0]]
+    # Also after a restart, while it looks in until it has waited for a minute again
+    e.save(late + 662)
+    e2 = Engine(Store(tmp_path), now=late + 670)
+    assert e2.snapshot(late + 671)["system"]["packs_out"] == [PACKS[0]]
+    _left_out(e2, late + 675)
+    for p in PACKS[1:]:
+        e2.models[p].energy_wh = 900.0
+    assert e2.snapshot(late + 675)["system"]["packs_out"] == [PACKS[0]]
 
 
-def test_a_balancing_started_outside_the_pilot_is_not_held(tmp_path):
+def test_a_balancing_started_outside_the_pilot_is_counted_too(tmp_path):
     e, _ = setup(tmp_path)
     run(e, T0)
     t = T0 + 600
@@ -197,7 +215,220 @@ def test_a_balancing_started_outside_the_pilot_is_not_held(tmp_path):
     run(e, t)
     assert e.session["by"] == "external"
     shown = e.snapshot(t)["system"]
-    assert shown["packs_out"] == [PACKS[2]] and shown["packs_held"] == []
+    assert shown["packs_out"] == [] and shown["packs_held"] == [PACKS[2]]
+
+
+def test_packs_waiting_below_the_only_one_in_stay_waiting_and_counted(tmp_path):
+    """21 Dec: pack 1 alone in after its balancing, a small load, 2 and 3 waiting 3 V below it."""
+    e, _ = setup(tmp_path)
+    t = T0
+    # At 378.1 V the gap of pack 3 to the middle of the two others was exactly 1.5 V: it counted as in again
+    for volts, amps in ((379.7, -1.2), (379.0, -1.2), (378.5, -1.4), (378.1, -1.8), (377.0, -5.7), (375.9, -1.7), (375.9, 0.0)):
+        for _ in range(3):
+            t += 40
+            feed(e, t, voltages=(volts, 374.5, 374.8), currents=(amps, 0.0, 0.0))
+            run(e, t)
+        assert [e.status(e.packs[p], t) for p in PACKS] == ["online", "waiting_to_reconnect", "waiting_to_reconnect"]
+        snap = e.snapshot(t)
+        assert snap["rejoin"]["waiting"] == PACKS[1:]
+        shown = snap["system"]
+        assert shown["packs_held"] == PACKS[1:] and shown["packs_out"] == []
+        assert shown["capacity_online_kwh"] == shown["capacity_total_kwh"] and shown["capacity_missing_kwh"] == 0
+        assert e.system(t)["packs_out"] == PACKS[1:]
+        if amps:
+            assert e.voltage_gap(e.packs[PACKS[2]], t) == round(374.8 - volts, 2)
+    # Nearly empty: they come in as the pack above them is discharged, so they stay counted
+    e.models[PACKS[0]].energy_wh = 500.0
+    assert e.snapshot(t)["system"]["packs_out"] == []
+    feed(e, t + 10, voltages=(374.6, 374.5, 374.6), currents=(-1.0, -1.0, -1.0))
+    run(e, t + 10)
+    assert all(e.status(e.packs[p], t + 10) == "online" for p in PACKS)
+
+
+def test_a_pack_that_is_in_does_not_get_stuck_as_waiting(tmp_path):
+    # Alone in, then the system rests: the two waiting below it prove nothing
+    e, _ = setup(tmp_path)
+    for i in range(4):
+        feed(e, T0 + i * 40, voltages=(390.0, 380.0, 380.0), currents=(5.0, 0.0, 0.0))
+        run(e, T0 + i * 40)
+    for i in range(4, 60):
+        feed(e, T0 + i * 40, voltages=(390.0, 380.0, 380.0))
+        run(e, T0 + i * 40)
+    t = T0 + 59 * 40
+    assert [e.status(e.packs[p], t) for p in PACKS] == ["online", "waiting_to_reconnect", "waiting_to_reconnect"]
+    # Also after a restart at rest
+    e.save(t)
+    e = Engine(Store(tmp_path), now=t + 10)
+    for i in range(1, 30):
+        feed(e, t + i * 40, voltages=(390.0, 380.0, 380.0))
+        run(e, t + i * 40)
+    t += 29 * 40
+    assert [e.status(e.packs[p], t) for p in PACKS] == ["online", "waiting_to_reconnect", "waiting_to_reconnect"]
+    # All in, one with too little current to tell while the others charge: in again at the same voltage at rest
+    e, sent = setup(tmp_path / "b")
+    e.settings.auto_balancing = True
+    for i in range(3):
+        feed(e, T0 + i * 40, currents=(0.2, 3.0, 3.0))
+        run(e, T0 + i * 40)
+    assert e.status(e.packs[PACKS[0]], T0 + 80) == "waiting_to_reconnect"
+    for i in range(3, 30):
+        feed(e, T0 + i * 40, voltages=(385.6, 385.0, 385.0), currents=(-0.28, -0.28, -0.28), ctrl_power=-323)
+        run(e, T0 + i * 40)
+    assert not e.rejoin.active and not sent.items  # its voltage reads a little high: no reason to open anything
+    for i in range(30, 33):
+        feed(e, T0 + i * 40, voltages=(385.1, 385.0, 385.0), currents=(-0.28, -0.28, -0.28), ctrl_power=-323)
+        run(e, T0 + i * 40)
+    assert e.status(e.packs[PACKS[0]], T0 + 32 * 40) == "online"
+    assert not e.rejoin.active and not sent.items
+
+
+def test_auto_rejoin_is_not_started_by_a_sag_or_for_a_pack_below_the_others(tmp_path):
+    e, sent = setup(tmp_path)
+    e.settings.auto_balancing = True
+    for i in range(40):
+        volts = 374.0 if i == 30 else 379.0  # one large load: the pack that is in sags below the waiting ones
+        amps = 0.0 if i == 35 else -5.0  # its own reading lags the controller's
+        feed(e, T0 + i * 40, voltages=(volts, 375.0, 375.0), currents=(amps, 0.0, 0.0), ctrl_power=-1900)
+        run(e, T0 + i * 40)
+    assert not e.rejoin.active and not sent.items
+    # The sag does not take them out of the figures either, with little left in the one that is in
+    e.models[PACKS[0]].energy_wh = 900.0
+    feed(e, T0 + 1600, voltages=(374.0, 375.0, 375.0), currents=(-15.0, 0.0, 0.0))
+    run(e, T0 + 1600)
+    assert e.snapshot(T0 + 1600)["system"]["packs_out"] == []
+
+
+def _higher_pack_waits(e, seconds, power=-1000, start=T0, soc=None):
+    """Pack 1 waits 15 V above the two that are in; soc is the forecast in kWh, a point each half hour."""
+    amps = power / 385 / 2 or 0.0
+    for dt in range(0, seconds + 1, 30):
+        t = start + dt
+        if soc:
+            base = datetime.fromtimestamp(start).astimezone()
+            e.forecast = Forecast([], [(base + timedelta(minutes=30 * i), v) for i, v in enumerate(soc)], 46.4)
+            e.forecast_at = e.forecast_read_at = t
+        feed(e, t, voltages=(400.0, 385.0, 385.0), currents=(0.0, amps, amps), ctrl_power=power)
+        run(e, t)
+        if e.rejoin.active:
+            return dt
+    return None
+
+
+def _rejoin_engine(path, left_kwh):
+    e, sent = setup(path)
+    e.settings.auto_balancing = True
+    run(e, T0)
+    for p in PACKS[1:]:
+        e.models[p].energy_wh = left_kwh * 500.0  # above the minimum, half in each
+    return e, sent
+
+
+def test_auto_rejoin_waits_for_a_steady_discharge(tmp_path):
+    e, sent = _rejoin_engine(tmp_path, 9.0)
+    # The sun charges, a cloud for 5 minutes, then sun again: never
+    assert _higher_pack_waits(e, 1800, power=2000) is None
+    assert e.snapshot(T0 + 1800)["rejoin"]["wait"] == {"why": "discharge"}
+    assert _higher_pack_waits(e, 300, start=T0 + 1830) is None
+    assert _higher_pack_waits(e, 60, power=2000, start=T0 + 2160) is None
+    # The evening: after 15 minutes
+    assert _higher_pack_waits(e, 1800, start=T0 + 2250) == 900
+    # Refused, as another pack reports an error: the page says so
+    e, sent = _rejoin_engine(tmp_path / "c", 9.0)
+    for dt in range(0, 1200, 30):
+        feed(e, T0 + dt, voltages=(400.0, 385.0, 385.0), currents=(0.0, -2.0, 0.0), ctrl_power=-800, **{PACKS[2]: {"emulator_status": "ERROR"}})
+        run(e, T0 + dt)
+    assert not e.rejoin.active and e.rejoin_wait["why"] == "refused" and PACKS[2] in e.rejoin_wait["text"]
+    # A small load does not do it
+    e, _ = _rejoin_engine(tmp_path / "b", 9.0)
+    assert _higher_pack_waits(e, 3600, power=-200) is None
+
+
+def test_auto_rejoin_waits_for_a_charge_only_if_the_others_last_until_it(tmp_path):
+    night = [20.0, 19.4, 18.7, 18.0, 17.3, 16.7, 16.0, 18.0, 20.0, 22.0]  # 4 kWh used, a charge after 3 hours
+    e, _ = _rejoin_engine(tmp_path / "a", 9.0)
+    assert _higher_pack_waits(e, 1500, soc=night[1:]) is None
+    wait = e.snapshot(T0 + 1500)["rejoin"]["wait"]
+    assert wait["why"] == "charge" and 2.4 * 3600 <= wait["at"] - T0 <= 2.6 * 3600 + 1800
+    e, _ = _rejoin_engine(tmp_path / "b", 5.0)
+    assert _higher_pack_waits(e, 1500, soc=night[1:]) == 900
+    # No charge for 3 hours, whatever comes later
+    e, _ = _rejoin_engine(tmp_path / "c", 9.0)
+    assert _higher_pack_waits(e, 1500, soc=[20.0 - i / 2 for i in range(12)] + [16.0, 18.0, 20.0]) == 900
+    # Rising already
+    e, _ = _rejoin_engine(tmp_path / "d", 9.0)
+    assert _higher_pack_waits(e, 1500, soc=[20.0 + i for i in range(12)]) is None
+    # Nearly empty: once it has waited its 10 minutes
+    e, _ = _rejoin_engine(tmp_path / "e", 1.5)
+    assert _higher_pack_waits(e, 1500, soc=night[1:]) == 600
+
+
+def test_a_balancing_pack_heard_first_after_an_outage_is_not_taken_out(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    t = T0 + 700
+    e.on_mqtt(f"{PACKS[0]}/info", raw(info(balancing="Active", bms="STANDBY")), t)
+    run(e, t)
+    assert e.snapshot(t)["system"]["packs_held"] == [PACKS[0]]
+    feed(e, t + 2, **{PACKS[0]: {"balancing": "Active", "bms": "STANDBY"}})
+    run(e, t + 2)
+    shown = e.snapshot(t + 2)["system"]
+    assert shown["packs_out"] == [] and shown["packs_held"] == [PACKS[0]]
+    # Paused with the others empty: out of reach as well
+    for dt in (10, 100, 330):  # not for a short pause
+        feed(e, t + dt, **{PACKS[0]: {"pause": "PAUSED"}})
+        run(e, t + dt)
+        for p in PACKS[1:]:
+            e.models[p].energy_wh = 900.0
+        assert _shown_after_a_minute(e, t + dt)["packs_out"] == ([PACKS[0]] if dt == 330 else [])
+
+
+def test_an_error_takes_a_pack_out_after_ten_minutes_and_a_pause_does_not(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    error = {PACKS[1]: {"emulator_status": "ERROR", "pause": "PAUSED"}}
+    for dt in (30, 300, 599):
+        feed(e, T0 + dt, **error)
+        run(e, T0 + dt)
+        assert e.status(e.packs[PACKS[1]], T0 + dt) == "fault"
+        assert e.snapshot(T0 + dt)["system"]["packs_held"] == [PACKS[1]]
+    feed(e, T0 + 601, **error)
+    run(e, T0 + 601)
+    assert e.snapshot(T0 + 601)["system"]["packs_out"] == [PACKS[1]]
+    # The error is cleared by a restart of the emulator, 7 minutes in: no gap until the battery is read again
+    e2, _ = setup(tmp_path / "b")
+    run(e2, T0)
+    for dt in (10, 420):
+        feed(e2, T0 + dt, **error)
+        run(e2, T0 + dt)
+    feed(e2, T0 + 425, voltages=(385.0, None, 385.0), **{PACKS[1]: {"power": 0.0}})
+    assert e2.snapshot(T0 + 425)["system"]["packs_held"] == [PACKS[1]]
+    # The error is gone: counted at once. A pause alone never takes it out
+    for dt in (700, 5000):
+        feed(e, T0 + dt, **{PACKS[1]: {"pause": "PAUSED"}})
+        run(e, T0 + dt)
+        assert e.snapshot(T0 + dt)["system"]["packs_held"] == [PACKS[1]]
+    # A restart in the middle of the error does not cut it short, and an emulator without its battery is not back
+    e.save(T0 + 5000)
+    e2 = Engine(Store(tmp_path), now=T0 + 5005)
+    feed(e2, T0 + 5009, **error)
+    assert e2.snapshot(T0 + 5009)["system"]["packs_held"] == [PACKS[1]]
+    feed(e2, T0 + 5700, **error)
+    assert e2.snapshot(T0 + 5700)["system"]["packs_out"] == [PACKS[1]]
+    feed(e2, T0 + 5710, voltages=(385.0, None, 385.0), **{PACKS[1]: {"power": 0.0}})
+    assert e2.snapshot(T0 + 5710)["system"]["packs_out"] == [PACKS[1]]
+    # Out past the 5 minutes offline, then an error when it starts: it does not come back in between
+    e.on_mqtt(f"{PACKS[1]}/status", b"offline", T0 + 5010)
+    for p in (PACKS[0], PACKS[2]):
+        e.on_mqtt(f"{p}/info", raw(info()), T0 + 5310)
+    assert e.snapshot(T0 + 5310)["system"]["packs_out"] == [PACKS[1]]
+    feed(e, T0 + 5320, **{PACKS[1]: {"bms": "FAULT"}})
+    assert e.snapshot(T0 + 5320)["system"]["packs_out"] == [PACKS[1]]
+
+
+def _shown_after_a_minute(e, t):
+    """The shown figures once the others have been low for a minute."""
+    e.snapshot(t)
+    return e.snapshot(t + 61)["system"]
 
 
 def test_manual_balancing_one_at_a_time_and_stopped_after_the_hours(tmp_path):
@@ -812,7 +1043,7 @@ def test_after_a_restart_the_figures_hold_until_the_packs_are_heard(tmp_path):
     e2.on_mqtt(f"{PACKS[0]}/info", raw(info()), T0 + 14)
     assert e2.snapshot(T0 + 14)["system"]["capacity_online_kwh"] == before["capacity_online_kwh"]
     e2.on_mqtt(f"{PACKS[1]}/status", b"offline", T0 + 15)
-    assert e2.snapshot(T0 + 15)["system"]["packs_out"] == [PACKS[1]]
+    assert e2.snapshot(T0 + 15)["system"]["packs_held"] == [PACKS[1]]  # its 5 minutes run on through the restart
     # A save before the packs are heard keeps them for the next restart
     e3 = Engine(Store(tmp_path), now=T0 + 20)
     e3.save(T0 + 21)

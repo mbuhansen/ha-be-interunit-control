@@ -65,6 +65,27 @@ class Forecast:
         return self.soc_kwh[-1][0] if self.soc_kwh else None
 
 
+def next_charge(forecast: Forecast, now: datetime, within: timedelta, rise_kwh: float) -> tuple[datetime, float] | None:
+    """When the stored energy starts to rise by more than rise_kwh, if that is within this time, and how much is used
+    before it. Only the change counts: the level also holds the packs that wait to come in."""
+    step = timedelta(minutes=5)
+    first = lowest = None
+    low_at = t = now
+    while t <= now + within + timedelta(hours=1):  # a charge that starts late still has to show its rise
+        value = forecast.soc_at(t)
+        if value is not None:
+            if first is None:
+                first = value
+            if lowest is None or value <= lowest:
+                lowest, low_at = value, t
+                if t > now + within:
+                    return None
+            elif value - lowest > rise_kwh:
+                return low_at, first - lowest
+        t += step
+    return None
+
+
 def _value_at(series: list[tuple[datetime, float]], times: list[datetime], t: datetime, max_age: timedelta | None) -> float | None:
     if not series:
         return None

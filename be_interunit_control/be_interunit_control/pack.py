@@ -177,7 +177,8 @@ class Pack:
 
     @property
     def faulted(self) -> bool:
-        return self.bms_status == "FAULT"
+        """An error on the emulator: opened by hand (equipment stop) or something serious from the battery."""
+        return self.bms_status == "FAULT" or self.raw.get("emulator_status") == "ERROR"
 
     @property
     def cells_valid(self) -> bool:

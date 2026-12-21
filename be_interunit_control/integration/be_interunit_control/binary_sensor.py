@@ -22,7 +22,7 @@ class PackOut(PilotEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool:
-        # A pack that is held (a short drop-out, a balancing the pilot started) is still out, only still counted
+        # A pack that is held (it balances, waits to come in or just dropped out) is not in, only still counted
         return bool(self.system.get("packs_out") or self.system.get("packs_held"))
 
     @property

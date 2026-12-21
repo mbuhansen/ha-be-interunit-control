@@ -87,8 +87,15 @@ It is off by default. When off, the pilot only shows the plan and logs "would st
 - It starts a balancing when the window opens and the pack is at least 95 % full.
 - It stops the balancing after the set hours (12 by default).
 - It stops early when the hour is expensive and the stored energy is down to the inverter's minimum.
-- After 10 minutes of a pack waiting to reconnect, it runs the rejoin assist (only while the system discharges): the
-  pack with the highest voltage is made the main pack, and the controller lets the others in with its pre-join.
+- When a pack has waited 10 minutes to reconnect with a higher voltage than the others, it runs the rejoin assist: that
+  pack is made the main pack, and the controller lets the others in with its pre-join. While the others charge they
+  come up to it by themselves, so the assist waits until:
+  - the system has discharged for 15 minutes, at least 300 W on average (charging above 150 W starts them over), and
+  - Predbat's forecast shows no charge (more than 1 kWh up) starting within 3 hours, or the packs that are in would
+    have less than 2 kWh above the inverter's minimum left when it starts. Without a fresh forecast this is skipped.
+
+  With 2 kWh or less left in the packs that are in, it only takes that the system discharges at least 300 W. The page
+  shows what the assist waits for. The button does not wait for any of this, only for the 300 W.
 
 **Abort all** stops a balancing and the rejoin assist, and lets every pack in again (RESUME).
 
@@ -146,11 +153,17 @@ minimum (5 %) inside, so Predbat's own reserve lands where the inverter stops. T
 and unavailable for a moment while the add-on updates. The energy that can be taken out above
 the minimum is the attribute `stored_usable_kwh`.
 
-A pack that drops out for a moment (an emulator update, a short MQTT gap, a pause) is still counted in both for 5
-minutes, with the energy it had, so it does not reach Predbat, which runs every 5 minutes. A pack that sleeps in a
-balancing the add-on started is counted for the balancing hours, as it comes back with its energy, and after Stop
-balancing while it wakes up and comes back in, at most 2 hours. Not a balancing
-started on the emulator's own page, not once its emulator is offline, and not while the other packs hold 2 kWh or
-less above the inverter's minimum: then Predbat would plan on energy the inverter cannot reach, and the pack stays
-out for the rest of that balancing. Such a pack is listed
-as held (attribute `packs_held` on the missing capacity sensor, `held` on the pack-out sensor, which stays on).
+A pack is counted in both as long as its energy is there, in or not: also while it balances (whoever started it), is
+paused, wakes up or waits to come in. Only a pack that is really out is taken off:
+
+- its emulator reports an error (contactors opened by hand, or something serious from the battery) for 10 minutes,
+- its emulator is offline for 5 minutes.
+
+The delays keep an emulator update from reaching Predbat. The pack is counted again as soon as it is online without an
+error. One exception: a pack that sleeps, is paused or waits with a higher voltage than the others is not counted once the
+others hold 2 kWh or less above the inverter's minimum, until it is in again. The inverter stops before it
+gets to that energy. A pack that waits below the others comes in as they are discharged and stays counted.
+
+A pack that is counted without being in is listed as held (attribute `packs_held` on the missing capacity sensor, `held`
+on the pack-out sensor, which stays on). While packs wait, only the ones that are in are charged, so a charge may end
+before Predbat expects.
