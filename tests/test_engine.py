@@ -689,7 +689,7 @@ def test_need_ignores_measurements_before_the_last_balancing(tmp_path):
 def test_one_bad_stored_setting_keeps_the_others():
     from be_interunit_control.settings import Settings
 
-    s = Settings.from_dict({"auto_balancing": True, "predbat_soc_entity": "sensor.x", "balancing_hours": 10})
+    s = Settings.from_dict({"auto_balancing": True, "predbat_soc_entity": "sensor.x", "balancing_hours": 6})
     assert s.auto_balancing is True and s.predbat_soc_entity == "sensor.x" and s.balancing_hours == 12.0
 
 

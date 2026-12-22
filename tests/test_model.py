@@ -222,8 +222,28 @@ def test_rate_falls_back_to_the_daily_values_and_marks_done_early():
     e = m.balancing_log[-1]
     assert e["rate_mv_h"] == 2.0 and e["done_early"] is True
     rec = m.recommended_hours(8.0)
-    assert rec["hours"] == 12.0 and rec["rate_is_minimum"] is True
+    assert rec["hours"] == 4.0 and rec["rate_is_minimum"] is True
     assert PackModel().recommended_hours(20.0) is None
+
+
+def test_a_sleep_of_4_hours_counts_and_old_entries_from_4_hours_get_a_rate():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=96, cell_min=4.10, cell_max=4.130))
+    t = _feed(m, p, s, T0, 10, soc=96, cell_min=4.10, cell_max=4.130)  # 30 mV just before
+    t = _feed(m, p, s, t, 4 * 60 + 30, soc=96, cell_min=4.10, cell_max=4.130, balancing="Active", bms="STANDBY")
+    t = _feed(m, p, s, t, 11, soc=96, cell_min=4.11, cell_max=4.119)  # 9 mV after waking
+    e = m.balancing_log[-1]
+    assert e["hours"] == 4.5 and e["rate_mv_h"] == round(21 / 4.5, 2) and m.last_balanced == e["end"]
+
+    # stored up to 0.12.6: 5.5 h was too short, so it had no rate and did not set the last balancing
+    old = {"start": T0, "end": T0 + 5.5 * 3600, "hours": 5.5, "delta_before": None, "delta_start": 25.0,
+           "delta_end": 14.0, "delta_after": None, "rate_mv_h": None, "done_early": None}
+    short = {**old, "start": T0 - 86400, "end": T0 - 86400 + 3 * 3600, "hours": 3.0}
+    m = PackModel({"last_balanced": T0 - 30 * 86400, "balancing_log": [short, old]})
+    assert m.balancing_log[-1]["rate_mv_h"] == 2.0 and m.balancing_log[-1]["done_early"] is False
+    assert m.balancing_log[0]["rate_mv_h"] is None
+    assert m.last_balanced == T0 + 5.5 * 3600
 
 
 def _full_charge(m, s, t, remaining, soc=97.0):

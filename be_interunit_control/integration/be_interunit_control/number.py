@@ -1,4 +1,4 @@
-"""How long a balancing runs (12-24 h)."""
+"""How long a balancing runs (8-24 h)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ async def async_setup_entry(hass, entry: PilotEntry, add) -> None:
 
 
 class BalancingHours(PilotEntity, NumberEntity):
-    _attr_native_min_value = 12
+    _attr_native_min_value = 8
     _attr_native_max_value = 24
     _attr_native_step = 1
     _attr_native_unit_of_measurement = UnitOfTime.HOURS

@@ -1,5 +1,5 @@
 name: BE Interunit Control
-version: "0.12.6"
+version: "0.12.7"
 slug: be_interunit_control
 description: Usable capacity, stored energy, balancing and rejoin for several packs run by Battery-Emulator.
 url: https://github.com/mbuhansen/ha-be-interunit-control

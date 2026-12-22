@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.7
+
+- Changed: a sleep of 4 hours or more now counts as a balancing (was 6): it gets a rate (mV/h) and sets the last
+  balancing. Entries already in the history from 4 hours get their rate when the add-on starts.
+- The balancing time can be set from 8 hours (was 12), up to 24. The recommended time goes down to 4 hours.
+
 ## 0.12.6
 
 - Changed: a pack stays in the stored energy and the capacity online as long as its energy is there, also while it

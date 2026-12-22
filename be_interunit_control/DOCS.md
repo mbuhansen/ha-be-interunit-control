@@ -66,13 +66,14 @@ both sides instead:
 - at the start: the median of the live delta over the 10 minutes before the pack fell asleep;
 - at the end: the median over the first 10 minutes after it woke up, if it is still full and at rest.
 
-The drop per hour is (start − end) / hours. It is kept in the balancing history.
+The drop per hour is (start − end) / hours. It is kept in the balancing history. A sleep of at least 4 hours counts as
+a balancing; a shorter one gets no rate, as the cells only settle.
 
 - **When the end value is missing:** the start and end fall back to the daily delta at full before and after.
 - **Done early:** an end at 5 mV or below means the pack was probably balanced before the time ran out. The rate is
   then a minimum.
 - **Recommended time:** (delta at full − 5 mV) divided by the median rate of the last 3 balancings, kept within
-  12–24 h. It is shown per pack. In Home Assistant it is the attribute `recommended_hours` of the pack's balancing
+  4–24 h. It is shown per pack. In Home Assistant it is the attribute `recommended_hours` of the pack's balancing
   need sensor. It is only a recommendation; the session length is still the setting.
 - **Log**: what the pilot did and saw.
 

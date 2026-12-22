@@ -24,13 +24,13 @@ BMS_SAMPLES_KEPT = 288  # one day of 5-minute samples
 LEARN_WEIGHT = 0.2
 DAILY_KEPT = 60
 LOG_KEPT = 30
-MIN_BALANCING_S = 6 * 3600  # a sleep this long counts as a balancing
+MIN_BALANCING_S = 4 * 3600  # a sleep this long counts as a balancing
 EDGE_S = 600.0  # the delta at the start and the end of a balancing: median over these 10 minutes
 EDGE_MIN_SAMPLES = 3
 WAKE_WINDOW_S = 1200.0  # the end value must be measured within this after waking up
 BALANCED_MV = 5.0  # a delta at or below this: balanced (the pack was likely done before the time ran out)
 RATE_SESSIONS = 3  # recommended hours from the median rate of this many sessions
-REC_MIN_H, REC_MAX_H = 12.0, 24.0
+REC_MIN_H, REC_MAX_H = 4.0, 24.0
 
 
 def _today(now: float) -> str:
@@ -63,6 +63,10 @@ class PackModel:
         for entry in self.balancing_log:
             if not _is_balancing(entry):  # up to 0.12.3 a short sleep got a rate too
                 entry["rate_mv_h"] = entry["done_early"] = None
+            elif entry.get("rate_mv_h") is None:  # up to 0.12.6 a balancing needed 6 hours: count the ones from 4
+                self._rate(entry)
+                if self.last_balanced is None or entry.get("end", 0.0) > self.last_balanced:
+                    self.last_balanced = entry.get("end")
         self.sleep_since: float | None = s.get("sleep_since")
         self.sleep_delta_start: float | None = s.get("sleep_delta_start")  # live delta just before it fell asleep
         self.recent_delta: list[list[float]] = []  # the last 10 minutes near full and at rest

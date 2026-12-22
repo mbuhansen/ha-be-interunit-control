@@ -59,7 +59,7 @@ Status: first version, not yet run live.
   that scale. Without a pack in, the figures are unknown, never 0.
 - **Balancing need**: the cell delta measured near full (SoC > 90 %, current < 5 A, median over 10 minutes, once a
   day). *Watch* at 10 mV, *needed* at 15 mV (2 of the last 3), or after 90 days.
-- **Balancing window**: at least 12 hours (12–24) in which the other packs cover everything Predbat expects to take
+- **Balancing window**: the balancing time (8–24 hours, 12 by default) in which the other packs cover everything Predbat expects to take
   out, with 20 % margin. The prices come from Open Spot Forecast's `get_forecast` action (7 days; Predbat's rates
   if it gives nothing). The whole week is searched, because weekends are usually cheapest: the plan goes to the
   earliest window whose mean price is no more than 30 øre/kWh above the cheapest. Among those of that day, windows with

@@ -119,7 +119,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "measure_minutes": (2, 120),
     "max_days_between": (7, 365),
     "start_soc": (80, 100),
-    "balancing_hours": (12, 24),
+    "balancing_hours": (8, 24),
     "price_margin": (0, 1),
     "energy_margin": (0, 2),
     "plan_days": (1, 9),
