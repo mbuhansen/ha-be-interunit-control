@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.8
+
+- Fixed: a balancing got no end value, and so no rate, when the pack went to balance again within 20 minutes of waking
+  up. The delta just before the new sleep (full and at rest since waking) is now the end of the last one. A pack asleep
+  again when the add-on starts gets it then too.
+
 ## 0.12.7
 
 - Changed: a sleep of 4 hours or more now counts as a balancing (was 6): it gets a rate (mV/h) and sets the last

@@ -226,6 +226,28 @@ def test_rate_falls_back_to_the_daily_values_and_marks_done_early():
     assert PackModel().recommended_hours(20.0) is None
 
 
+def test_asleep_again_soon_after_waking_gives_the_end_of_the_last_balancing():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=96, cell_min=4.10, cell_max=4.113))
+    t = _feed(m, p, s, T0, 10, soc=96, cell_min=4.10, cell_max=4.113)  # 13 mV just before
+    t = _feed(m, p, s, t, int(5.5 * 60), soc=96, cell_min=4.10, cell_max=4.113, balancing="Active", bms="STANDBY")
+    t = _feed(m, p, s, t, 6, soc=96, cell_min=4.11, cell_max=4.115)  # 5 mV, awake for 6 minutes only
+    assert m.balancing_log[-1]["delta_end"] is None
+    _feed(m, p, s, t, 2, soc=96, cell_min=4.11, cell_max=4.115, balancing="Active", bms="STANDBY")
+    e = m.balancing_log[-1]
+    assert e["delta_start"] == 13.0 and e["delta_end"] == 5.0
+    assert e["rate_mv_h"] == round(8 / 5.5, 2) and e["done_early"] is True
+
+    # stored by 0.12.7 while asleep again: the end is filled in at the start
+    night = {**e, "delta_end": None, "rate_mv_h": None, "done_early": None}
+    m = PackModel({"balancing_log": [dict(night)], "sleep_since": night["end"] + 340, "sleep_delta_start": 5.0})
+    assert m.balancing_log[-1]["delta_end"] == 5.0 and m.balancing_log[-1]["rate_mv_h"] == round(8 / 5.5, 2)
+    # much later: that is no end value of it
+    m = PackModel({"balancing_log": [dict(night)], "sleep_since": night["end"] + 3600, "sleep_delta_start": 5.0})
+    assert m.balancing_log[-1]["delta_end"] is None
+
+
 def test_a_sleep_of_4_hours_counts_and_old_entries_from_4_hours_get_a_rate():
     s = Settings()
     m = PackModel()

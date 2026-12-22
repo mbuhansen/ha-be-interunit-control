@@ -69,6 +69,8 @@ class PackModel:
                     self.last_balanced = entry.get("end")
         self.sleep_since: float | None = s.get("sleep_since")
         self.sleep_delta_start: float | None = s.get("sleep_delta_start")  # live delta just before it fell asleep
+        if self.sleep_since is not None:  # up to 0.12.7 the start of a new sleep was not used as the end of the last
+            self._end_from_next_start(self.sleep_since, self.sleep_delta_start)
         self.recent_delta: list[list[float]] = []  # the last 10 minutes near full and at rest
         self.wake_at: float | None = None
         self.wake_run: list[float] = []
@@ -347,6 +349,18 @@ class PackModel:
         entry["rate_mv_h"] = round((start - end) / hours, 2)
         entry["done_early"] = end <= BALANCED_MV  # it may have been balanced before the time ran out: the rate is a minimum
 
+    def _end_from_next_start(self, asleep_at: float, value: float | None) -> float | None:
+        """Asleep again soon after waking, before the end value was measured: the delta just before this sleep (full and
+        at rest since waking) is the end of the last balancing. Returns its rate, if it got one."""
+        if value is None or not self.balancing_log:
+            return None
+        entry = self.balancing_log[-1]
+        if entry.get("delta_end") is not None or not 0 <= asleep_at - entry.get("end", 0.0) <= WAKE_WINDOW_S:
+            return None
+        entry["delta_end"] = value
+        self._rate(entry)
+        return entry.get("rate_mv_h")
+
     def recommended_hours(self, delta_mv: float | None) -> dict[str, Any] | None:
         """How long the next balancing should run, from the median rate of the last sessions."""
         used = [
@@ -374,8 +388,13 @@ class PackModel:
             fresh = [v for t, v in self.recent_delta if now - t <= EDGE_S]
             self.sleep_delta_start = round(median(fresh), 1) if len(fresh) >= EDGE_MIN_SAMPLES else None
             self.recent_delta = []
+            self.wake_at, self.wake_run = None, []
             start = f", delta at the start {self.sleep_delta_start:.0f} mV" if self.sleep_delta_start is not None else ""
-            return [f"pack asleep (balancing){start}"]
+            lines = [f"pack asleep (balancing){start}"]
+            rate = self._end_from_next_start(now, self.sleep_delta_start)
+            if rate is not None:
+                lines.append(f"delta after the last balancing: {self.sleep_delta_start:.0f} mV ({rate:.2f} mV/h)")
+            return lines
         if not pack.sleeping and self.sleep_since is not None:
             duration = now - self.sleep_since
             self.sleep_since = None
