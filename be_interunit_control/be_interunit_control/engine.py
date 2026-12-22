@@ -800,15 +800,28 @@ class Engine:
                 continue
             self.stop_done[kind] = True
             self.stop_since.pop(kind, None)
+            word = "maximum" if kind == "full" else "minimum"
+            total_before = total_after = 0.0
+            counted = False
             for pack in self.pack_list():
                 if self.status(pack, now) != "online":
                     continue
                 model = self.models.setdefault(pack.topic, PackModel())
+                before = self.energy_kwh(pack)
                 setter = model.set_full if kind == "full" else model.set_empty
                 for message in setter(pack, now, self.settings):
                     self.log(message, pack.name, "info", now)
-            word = "maximum" if kind == "full" else "minimum"
-            self.log(f"the inverter stopped at its {word} SoC ({limit:.0f} %)", None, "info", now)
+                after = self.energy_kwh(pack)
+                if before is not None and after is not None:
+                    # What the count said just before the stop: the error it had, now set right
+                    self.log(f"at the inverter's {word}: the energy was {before:.2f} kWh, now {after:.2f} kWh "
+                             f"({before - after:+.2f} kWh)", pack.name, "info", now)
+                    total_before += before
+                    total_after += after
+                    counted = True
+            off = (f": the stored energy of the packs in was {total_before:.2f} kWh, now {total_after:.2f} kWh "
+                   f"({total_before - total_after:+.2f} kWh)") if counted else ""
+            self.log(f"the inverter stopped at its {word} SoC ({limit:.0f} %){off}", None, "info", now)
             self.dirty = self.urgent = True
 
     # --- charge taper ------------------------------------------------------------------------------------------

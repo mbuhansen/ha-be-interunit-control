@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.9
+
+- When the inverter stops at its minimum or maximum SoC, the log says what the stored energy was just before, per
+  pack and for all packs in, and what it is set to. The difference is how far the count was off: before pointing
+  Predbat at the stored energy, it should be small at the minimum.
+
 ## 0.12.8
 
 - Fixed: a balancing got no end value, and so no rate, when the pack went to balance again within 20 minutes of waking

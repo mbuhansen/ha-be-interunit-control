@@ -771,10 +771,18 @@ def test_inverter_stopped_at_its_minimum_sets_every_pack_in_to_zero(tmp_path):
     assert all(e.models[p].energy_wh > 0 for p in PACKS)
     feed(e, T0 + 210, ctrl_soc=5.0, ctrl_power=0)
     run(e, T0 + 210)
+    stored_before = e.system(T0 + 210)["stored_kwh"]
     feed(e, T0 + 340, ctrl_soc=5.0, ctrl_power=0)
     run(e, T0 + 340)
     assert all(e.models[p].energy_wh == 0 and e.models[p].anchor == "empty" for p in PACKS)
     sysfig = e.system(T0 + 340)
+    # The log says what the count showed just before the stop, per pack and for all of them
+    per_pack = [ev for ev in e.events if ev["message"].startswith("at the inverter's minimum: the energy was")]
+    assert {ev["pack"] for ev in per_pack} == {e.packs[p].name for p in PACKS}
+    stop = [ev["message"] for ev in e.events if ev["message"].startswith("the inverter stopped at its minimum")]
+    assert stop == [f"the inverter stopped at its minimum SoC (5 %): the stored energy of the packs in was "
+                    f"{stored_before:.2f} kWh, now {sysfig['stored_kwh']:.2f} kWh "
+                    f"({stored_before - sysfig['stored_kwh']:+.2f} kWh)"]
     # Predbat's scale: at the inverter's minimum the stored energy is its reserve, 5 % of the capacity
     assert sysfig["stored_kwh"] == sysfig["reserve_kwh"] > 0
     assert abs(sysfig["reserve_kwh"] - sysfig["capacity_online_kwh"] * 0.05) < 0.02
