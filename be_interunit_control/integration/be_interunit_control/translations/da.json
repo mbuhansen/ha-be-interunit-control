@@ -26,6 +26,9 @@
       "stored_energy": {
         "name": "Lagret energi"
       },
+      "stored_energy_bms": {
+        "name": "Lagret energi (BMS)"
+      },
       "stored_soc": {
         "name": "Lagret SoC"
       },

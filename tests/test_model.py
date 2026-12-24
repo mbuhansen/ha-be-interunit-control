@@ -350,3 +350,41 @@ def test_a_short_sleep_gets_no_rate_also_in_the_saved_history():
     PackModel._rate(m.balancing_log[0])
     assert m.balancing_log[0]["rate_mv_h"] is None and m.balancing_log[0]["delta_end"] == 11.0
     assert m.recommended_hours(14.0)["sessions"] == 1
+
+
+def test_bms_energy_moves_with_the_count_and_is_pulled_slowly_toward_the_bms():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=50, remaining=10000))
+    t = _feed(m, p, s, T0, 20, soc=50, remaining=10000)  # long enough for the BMS-based capacity
+    t = _feed(m, p, s, t, 120, soc=50, remaining=10000)  # and for the energy to catch up with it
+    cap = m.usable_wh(p, t, s.inverter_min_soc, s.scale_factor)
+    start = m.bms_wh
+    assert abs(start - cap * 45 / 95) < 1
+    # The BMS SoC jumps 5 points while idle: spread out at 500 Wh an hour
+    t = _feed(m, p, s, t, 10, soc=55, remaining=11000)
+    assert abs(m.bms_wh - start - 500 * 10 / 60) < 1
+    t = _feed(m, p, s, t, 120, soc=55, remaining=11000)
+    assert abs(m.bms_wh - cap * 50 / 95) < 1
+    # Discharging at 3 kW with the BMS SoC not yet moved: follows the count, pulled back by at most the same rate
+    before = m.bms_wh
+    _feed(m, p, s, t, 10, soc=55, remaining=11000, voltage=380.0, current=-7.9, power=-3000.0)
+    assert abs((before - m.bms_wh) - (3000 * 9 / 60 - 500 * 9 / 60)) < 30
+
+
+def test_bms_energy_is_held_while_asleep_and_just_after_waking_and_set_at_the_stops():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=50))
+    t = _feed(m, p, s, T0, 2, soc=50)
+    held = m.bms_wh
+    t = _feed(m, p, s, t, 60, soc=50, balancing="Active", bms="STANDBY")
+    assert m.bms_wh == held
+    t = _feed(m, p, s, t, 9, soc=58)  # awake, the SoC jumped: not followed for 10 minutes
+    assert m.bms_wh == held and m.awake_since is not None
+    t = _feed(m, p, s, t, 3, soc=58)
+    assert m.bms_wh > held
+    m.set_full(p, t, s)
+    assert m.bms_wh == m.energy_wh
+    m.set_empty(p, t, s)
+    assert m.bms_wh == m.energy_wh == 0.0

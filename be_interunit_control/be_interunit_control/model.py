@@ -29,6 +29,8 @@ EDGE_S = 600.0  # the delta at the start and the end of a balancing: median over
 EDGE_MIN_SAMPLES = 3
 WAKE_WINDOW_S = 1200.0  # the end value must be measured within this after waking up
 BALANCED_MV = 5.0  # a delta at or below this: balanced (the pack was likely done before the time ran out)
+BMS_PULL_WH_H = 500.0  # the BMS-based energy is pulled toward the BMS's figure by at most this per hour
+BMS_WAKE_HOLD_S = 600.0  # and not at all this long after waking: the SoC often jumps then
 RATE_SESSIONS = 3  # recommended hours from the median rate of this many sessions
 REC_MIN_H, REC_MAX_H = 4.0, 24.0
 
@@ -52,6 +54,10 @@ class PackModel:
         # Capacity measurements: {"t", "wh", "src": "full" (the BMS at full) or "counted" (Wh counted over a swing)}
         self.cap_readings: list[dict[str, Any]] = list(s.get("cap_readings", []))
         self.energy_wh: float | None = s.get("energy_wh")
+        # The same frame from the BMS: moves with the counted DC energy and is pulled toward the BMS's own figure by
+        # at most BMS_PULL_WH_H, so a jump in its SoC is spread out. Held while asleep and just after waking
+        self.bms_wh: float | None = s.get("bms_wh")
+        self.awake_since: float | None = s.get("awake_since")
         self.anchor: str | None = s.get("anchor")  # "soc" (first guess), "bms" (calibrated by hand), "full", "empty" (the inverter's minimum)
         self.anchor_at: float | None = s.get("anchor_at")
         # Energy counted since the last anchor: {"from": "full"/"empty", "net_wh", "t", "broken", "learned"}
@@ -89,6 +95,8 @@ class PackModel:
             "learned_at": self.learned_at,
             "cap_readings": self.cap_readings,
             "energy_wh": self.energy_wh,
+            "bms_wh": self.bms_wh,
+            "awake_since": self.awake_since,
             "anchor": self.anchor,
             "anchor_at": self.anchor_at,
             "swing": self.swing,
@@ -211,11 +219,18 @@ class PackModel:
             self.energy_wh = cap * max(0.0, settings.scaled_soc(soc) - base) / (100.0 - base)
             self.anchor, self.anchor_at = "soc", now
 
+        base = settings.inverter_min_soc
+        bms_soc = pack.get("SOC") if pack.get("SOC") is not None else pack.soc
+        bms_target = cap * max(0.0, settings.scaled_soc(bms_soc) - base) / (100.0 - base) if bms_soc is not None else None
+        if self.bms_wh is None:
+            self.bms_wh = bms_target
+
         if self.swing is not None and (self.last_t is None or now - self.last_t > MAX_GAP_S):
             self.swing["broken"] = True  # energy went uncounted: no capacity from this swing
         # Integrate the pack's own DC power (trapezoid), 1:1: the charge and discharge losses are Predbat's
         if self.last_t is not None and self.last_p is not None and 0 < now - self.last_t <= MAX_GAP_S:
-            dwh = (self.last_p + power) / 2.0 * (now - self.last_t) / 3600.0
+            dt = now - self.last_t
+            dwh = (self.last_p + power) / 2.0 * dt / 3600.0
             if dwh > 0:
                 self.charged_wh += dwh
             else:
@@ -223,8 +238,15 @@ class PackModel:
             self.energy_wh += dwh
             if self.swing is not None:
                 self.swing["net_wh"] += dwh
+            if self.bms_wh is not None:
+                self.bms_wh += dwh
+                if bms_target is not None and (self.awake_since is None or now - self.awake_since >= BMS_WAKE_HOLD_S):
+                    step = BMS_PULL_WH_H * dt / 3600.0
+                    self.bms_wh += max(-step, min(step, bms_target - self.bms_wh))
         self.last_t, self.last_p = now, power
         self.energy_wh = max(0.0, min(self.energy_wh, cap))  # never above 100 %
+        if self.bms_wh is not None:
+            self.bms_wh = max(0.0, min(self.bms_wh, cap))
 
         # A BMS-based capacity sample now and then
         remaining = pack.remaining_wh
@@ -260,6 +282,7 @@ class PackModel:
         if self.anchor != "full":
             events.append("inverter's maximum: energy set to the capacity")
         self.energy_wh = self.usable_wh(pack, now, settings.inverter_min_soc, settings.scale_factor)
+        self.bms_wh = self.energy_wh  # at the inverter's stops both are what the inverter says
         self.anchor, self.anchor_at = "full", now
         if not (sw and sw.get("from") == "full" and not sw.get("broken")):
             self.swing = {"from": "full", "net_wh": 0.0, "t": now, "broken": False, "learned": False}
@@ -295,6 +318,7 @@ class PackModel:
                           f"inverter's minimum raised (stopped at {stop_soc:.1f} %): energy set to {above / 1000:.2f} kWh "
                           f"above the usual minimum ({base:.0f} %)")
         self.energy_wh = above
+        self.bms_wh = above
         self.anchor, self.anchor_at = "empty", now
         if not (sw and sw.get("from") == "empty" and not sw.get("broken")):
             # From the usual minimum: what lay above it at the stop counts toward the next full
@@ -422,6 +446,7 @@ class PackModel:
             }
             self.sleep_delta_start = None
             self.wake_at, self.wake_run = now, []
+            self.awake_since = now
             self.balancing_log.append(entry)
             self.balancing_log = self.balancing_log[-LOG_KEPT:]
             if duration >= MIN_BALANCING_S:

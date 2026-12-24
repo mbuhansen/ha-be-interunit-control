@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.11
+
+- New sensor `stored_energy_bms` (Stored energy (BMS)): the stored energy from the BMS, on Predbat's scale and with
+  the same packs counted, for Predbat to use while the count drifts. It moves with the counted DC energy and is pulled
+  toward the BMS's SoC by at most 0.5 kWh an hour per pack, so jumps in the BMS SoC are spread out. Held while a pack
+  balances and for 10 minutes after it wakes, and set at the inverter's stops like the counted figure. The stored
+  energy sensor itself is unchanged.
+
 ## 0.12.10
 
 - Fixed: a stop at the inverter's minimum was missed when the inverter had raised it itself (5 to 6 %) and the SoC

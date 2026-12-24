@@ -54,6 +54,14 @@ def _balancing_active(d: dict[str, Any]) -> str:
 SYSTEM = [
     Spec("stored_energy", lambda d: (d.get("system") or {}).get("stored_kwh"), **KWH,
          attrs=lambda d: {k: (d.get("system") or {}).get(k) for k in ("stored_soc", "stored_usable_kwh", "reserve_kwh")}),
+    Spec("stored_energy_bms", lambda d: (d.get("system") or {}).get("stored_bms_kwh"), **KWH,
+         attrs=lambda d: {
+             "stored_soc": (d.get("system") or {}).get("stored_bms_soc"),
+             "stored_usable_kwh": (d.get("system") or {}).get("stored_bms_usable_kwh"),
+             "reserve_kwh": (d.get("system") or {}).get("reserve_kwh"),
+             "difference_to_counted_kwh": (d.get("system") or {}).get("stored_bms_diff_kwh"),
+             "packs": {p.get("name"): p.get("bms_smooth_kwh") for p in d.get("packs") or [] if p.get("role") == "pack"},
+         }),
     Spec("stored_soc", lambda d: (d.get("system") or {}).get("stored_soc"), PERCENTAGE, SensorDeviceClass.BATTERY,
          SensorStateClass.MEASUREMENT, 1),
     Spec("usable_capacity_online", lambda d: (d.get("system") or {}).get("capacity_online_kwh"), **KWH,

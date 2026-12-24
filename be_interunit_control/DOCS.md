@@ -156,6 +156,13 @@ minimum (5 %) inside, so Predbat's own reserve lands where the inverter stops. T
 and unavailable for a moment while the add-on updates. The energy that can be taken out above
 the minimum is the attribute `stored_usable_kwh`.
 
+For now the count drifts with cycling (about 3 % each way, more in the cold), so there is a second figure on the same
+scale for Predbat to use meanwhile: `sensor.be_interunit_control_stored_energy_bms`, from the BMS. Per pack it moves
+with the counted DC energy and is pulled toward the BMS's own SoC (brought to the inverter's scale) by at most
+0.5 kWh an hour, so a jump in the BMS SoC is spread out. While a pack balances (asleep, frozen values) and for 10
+minutes after it wakes up, its figure is held. At the inverter's stops it is set like the counted one. The attributes
+give its difference to the counted figure and the figure per pack.
+
 A pack is counted in both as long as its energy is there, in or not: also while it balances (whoever started it), is
 paused, wakes up or waits to come in. Only a pack that is really out is taken off:
 

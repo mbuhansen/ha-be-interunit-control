@@ -487,6 +487,14 @@ class Engine:
         cap, _ = self.capacity_kwh(pack)
         return model.energy_wh / 1000.0 + cap * self.settings.inverter_min_soc / 100.0
 
+    def bms_smooth_kwh(self, pack: Pack) -> float | None:
+        """On Predbat's scale: the smoothed BMS-based energy above the inverter's minimum plus the share below it."""
+        model = self.models.get(pack.topic)
+        if model is None or model.bms_wh is None:
+            return None
+        cap, _ = self.capacity_kwh(pack)
+        return model.bms_wh / 1000.0 + cap * self.settings.inverter_min_soc / 100.0
+
     def bms_energy_kwh(self, pack: Pack) -> float | None:
         """For comparison only: the BMS's own figure, its SoC brought to the inverter's scale, times the capacity."""
         soc = pack.get("SOC") if pack.get("SOC") is not None else pack.soc
@@ -590,13 +598,18 @@ class Engine:
                 self.released.add(pack.topic)
                 self.dirty = True
                 self.log("the other packs are nearly empty: this pack is out of reach and no longer counted", pack.name, "info", now)
-        online_kwh = stored_kwh = bms_kwh = 0.0
+        online_kwh = stored_kwh = bms_kwh = stored_bms_kwh = 0.0
         bms_complete = True
         for pack in counted:
             online_kwh += self.capacity_kwh(pack)[0]
             energy = self.energy_kwh(pack)
             if energy is not None:
                 stored_kwh += energy
+            smooth = self.bms_smooth_kwh(pack)
+            if smooth is not None:
+                stored_bms_kwh += smooth
+            elif energy is not None:
+                stored_bms_kwh += energy  # not heard from its BMS yet: the counted figure
             bms = self.bms_energy_kwh(pack)
             if bms is None:
                 bms_complete = False
@@ -624,6 +637,11 @@ class Engine:
             # What can be taken out above the inverter's minimum
             "usable_online_kwh": round(online_kwh * share, 2) if known else None,
             "stored_usable_kwh": round(max(0.0, stored_kwh - reserve), 2) if known else None,
+            # The same from the BMS, smoothed (for now, while the count drifts): on the same scale
+            "stored_bms_kwh": round(stored_bms_kwh, 2) if known else None,
+            "stored_bms_soc": round(stored_bms_kwh / online_kwh * 100.0, 1) if online_kwh else None,
+            "stored_bms_usable_kwh": round(max(0.0, stored_bms_kwh - reserve), 2) if known else None,
+            "stored_bms_diff_kwh": round(stored_bms_kwh - stored_kwh, 2) if known else None,
             # The check against the BMS: its SoC times the capacity, and the controller's own remaining energy
             "bms_kwh": round(bms_kwh, 2) if bms_complete and online_kwh else None,
             "bms_diff_kwh": round(stored_kwh - bms_kwh, 2) if bms_complete and online_kwh else None,
@@ -1554,6 +1572,7 @@ class Engine:
                     "capacity_readings": model.cap_readings[-20:],
                     "energy_kwh": round(self.energy_kwh(pack), 2) if model.energy_wh is not None else None,
                     "bms_energy_kwh": round(self.bms_energy_kwh(pack), 2) if self.bms_energy_kwh(pack) is not None else None,
+                    "bms_smooth_kwh": round(self.bms_smooth_kwh(pack), 2) if model.bms_wh is not None else None,
                     "bms_diff_kwh": round(self.energy_kwh(pack) - self.bms_energy_kwh(pack), 2)
                     if model.energy_wh is not None and self.bms_energy_kwh(pack) is not None
                     else None,

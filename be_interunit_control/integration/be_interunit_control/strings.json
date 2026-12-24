@@ -26,6 +26,9 @@
       "stored_energy": {
         "name": "Stored energy"
       },
+      "stored_energy_bms": {
+        "name": "Stored energy (BMS)"
+      },
       "stored_soc": {
         "name": "Stored SoC"
       },
