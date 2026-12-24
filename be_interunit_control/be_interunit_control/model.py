@@ -275,20 +275,30 @@ class PackModel:
         self.anchor, self.anchor_at = "bms", now
         return old, self.energy_wh
 
-    def set_empty(self, pack: Pack, now: float, settings: Settings) -> list[str]:
-        """The inverter stopped at its own minimum SoC: nothing above it. Never the pack's own SoC."""
+    def set_empty(self, pack: Pack, now: float, settings: Settings, stop_soc: float | None = None) -> list[str]:
+        """The inverter stopped at its own minimum SoC: nothing above it. Never the pack's own SoC.
+        stop_soc: the inverter had raised its minimum a little and stopped there. The controller's SoC (what the
+        inverter sees) at the stop then gives the energy above the usual minimum."""
         events: list[str] = []
+        base = settings.inverter_min_soc
+        above = 0.0
+        if stop_soc is not None and stop_soc > base:
+            above = self.usable_wh(pack, now, base, settings.scale_factor) * (stop_soc - base) / (100.0 - base)
         sw = self.swing
         if sw and sw.get("from") == "full" and not sw.get("learned", sw.get("ok") is False) and not sw.get("broken"):
             sw["learned"] = True
-            if self._learn(-sw["net_wh"], now, self.nominal_wh(pack)):
-                events.append(f"capacity counted from full to the inverter's minimum: {-sw['net_wh'] / 1000:.2f} kWh")
+            counted = -sw["net_wh"] + above  # from full down to the usual minimum
+            if self._learn(counted, now, self.nominal_wh(pack)):
+                events.append(f"capacity counted from full to the inverter's minimum: {counted / 1000:.2f} kWh")
         if self.anchor != "empty":
-            events.append("inverter's minimum: energy set to the minimum")
-        self.energy_wh = 0.0
+            events.append("inverter's minimum: energy set to the minimum" if not above else
+                          f"inverter's minimum raised (stopped at {stop_soc:.1f} %): energy set to {above / 1000:.2f} kWh "
+                          f"above the usual minimum ({base:.0f} %)")
+        self.energy_wh = above
         self.anchor, self.anchor_at = "empty", now
         if not (sw and sw.get("from") == "empty" and not sw.get("broken")):
-            self.swing = {"from": "empty", "net_wh": 0.0, "t": now, "broken": False, "learned": False}
+            # From the usual minimum: what lay above it at the stop counts toward the next full
+            self.swing = {"from": "empty", "net_wh": above, "t": now, "broken": False, "learned": False}
         return events
 
     def _measure_delta(self, pack: Pack, now: float, settings: Settings, soc: float, current: float) -> list[str]:

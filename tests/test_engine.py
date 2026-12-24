@@ -790,6 +790,48 @@ def test_inverter_stopped_at_its_minimum_sets_every_pack_in_to_zero(tmp_path):
     assert e.stop_done["empty"]
 
 
+def test_a_stop_at_a_minimum_the_inverter_raised_a_little_counts_with_the_soc_it_stopped_at(tmp_path):
+    # As on 23 Dec: discharging at 6.19 %, the inverter stops at its own 6 % with the controller on 5.71 %, and the
+    # SoC springs back to 6.19 % once the load is off
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    feed(e, T0 + 10, ctrl_soc=6.19, ctrl_power=-2850)
+    run(e, T0 + 10)
+    feed(e, T0 + 20, ctrl_soc=5.71, ctrl_power=67)
+    run(e, T0 + 20)
+    for t in (T0 + 45, T0 + 100, T0 + 150):
+        feed(e, t, ctrl_soc=6.19, ctrl_power=33)
+        run(e, t)
+    assert e.stop_done["empty"]
+    for p in PACKS:
+        m = e.models[p]
+        usable = m.usable_wh(e.packs[p], T0 + 150, 5.0, e.settings.scale_factor)
+        assert m.anchor == "empty" and abs(m.energy_wh - usable * 0.71 / 95) < 1
+        assert abs(m.swing["net_wh"] - m.energy_wh) < 1e-6  # counts toward the capacity at the next full
+    stop = [ev["message"] for ev in e.events if ev["message"].startswith("the inverter stopped at its minimum")]
+    assert len(stop) == 1 and "raised: stopped at 5.7 %" in stop[0]
+
+
+def test_no_stop_at_the_minimum_after_a_charge_or_further_above_it(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    # A charge that ends at 6 %: not the inverter's minimum
+    feed(e, T0 + 10, ctrl_soc=6.0, ctrl_power=2000)
+    run(e, T0 + 10)
+    for t in (T0 + 20, T0 + 100, T0 + 200):
+        feed(e, t, ctrl_soc=6.0, ctrl_power=0)
+        run(e, t)
+    assert not e.stop_done.get("empty")
+    # A discharge that stops at 8 %: a minimum raised further, to hold the battery
+    feed(e, T0 + 210, ctrl_soc=8.0, ctrl_power=-2000)
+    run(e, T0 + 210)
+    for t in (T0 + 220, T0 + 300, T0 + 400):
+        feed(e, t, ctrl_soc=8.0, ctrl_power=0)
+        run(e, t)
+    assert not e.stop_done.get("empty")
+    assert all(e.models[p].anchor != "empty" for p in PACKS)
+
+
 def test_inverter_stopped_at_its_maximum_sets_every_pack_in_to_full(tmp_path):
     e, _ = setup(tmp_path)
     run(e, T0)

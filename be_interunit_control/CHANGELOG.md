@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.10
+
+- Fixed: a stop at the inverter's minimum was missed when the inverter had raised it itself (5 to 6 %) and the SoC
+  sprang back up a step once the load was off. A stop after discharging with the controller's SoC at most 2 points
+  above the minimum now counts; the energy is set to what the lowest SoC in the stop holds above the minimum, and that
+  is carried into the capacity counted to the next full. A minimum raised further is still not taken as a stop.
+
 ## 0.12.9
 
 - When the inverter stops at its minimum or maximum SoC, the log says what the stored energy was just before, per

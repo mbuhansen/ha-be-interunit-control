@@ -104,8 +104,10 @@ It is off by default. When off, the pilot only shows the plan and logs "would st
 
 The inverter's own minimum and maximum SoC (5 % and 100 %, under **Settings → Energy counting**) are the fixed points
 of the stored energy: when the inverter stops there, every pack that is in is set to its minimum or to full. They are
-fixed on purpose. A minimum raised to hold the battery (or by the inverter in the cold) is never taken as a stop, or
-the SoC it was raised to would become the stored energy; the counting just goes on.
+fixed on purpose. The inverter may raise its own minimum a little (5 to 6 %): a stop after discharging with the
+controller's SoC at most 2 points above the minimum counts as one, and the energy is set to what that SoC (the lowest
+in the stop, before it springs back up) holds above the minimum. A minimum raised further, to hold the battery, is
+never taken as a stop; the counting just goes on. Each stop is logged with the stored energy before and after.
 
 **Controller SoC minimum** (same place, 0 % by default) is the lower limit of the SoC scaling in the controller's
 Battery-Emulator; use the same number, also when it is negative. To check it, compare the controller's real and scaled

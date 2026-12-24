@@ -49,6 +49,7 @@ STOP_IDLE_W = 150.0  # the inverter stopped at its maximum or minimum: the contr
 STOP_HOLD_S = 120.0  # for this long
 STOP_SOC_MARGIN = 0.5  # the controller's SoC (what the inverter sees) this close to the limit
 STOP_REARM_SOC = 2.0  # a new stop at the same limit counts once the SoC has been this far from it
+STOP_RAISED_SOC = 2.0  # the inverter raises its own minimum a little (5 to 6 %): a stop this far above it counts too
 JOIN_GAP_V = 1.5  # the emulator's own limit for letting a pack in
 JOINED_GAP_V = 0.5  # this close to the packs on the DC bus, for WAITING_S, a pack without current is in too
 ABOVE_S = 600.0  # a pack is above the others once it has been so this long: a load makes their voltage sag for a while
@@ -152,6 +153,8 @@ class Engine:
         self.inverter_at = 0.0
         # The inverter's stops at its maximum ("full") and minimum ("empty"): since when, and whether this one is taken
         self.stop_since: dict[str, float] = {}
+        self.stop_low: dict[str, float] = {}  # the lowest SoC since the stop began: before it springs back up
+        self.last_flow: str | None = None  # "charge" or "discharge": what the system did last before it went idle
         self.stop_done: dict[str, bool] = {k: bool(v) for k, v in (state.get("stop_done") or {}).items()}
         self.plan: dict[str, Any] | None = None
         self._window_cache: tuple[Any, float, Any, str] | None = None  # (inputs, when, window, reason)
@@ -766,7 +769,8 @@ class Engine:
 
     def min_soc(self) -> float:
         """The inverter's own minimum. Fixed: a minimum raised to hold the battery (or in the cold) must never count
-        as a stop at the minimum, or the SoC it stopped at would become the stored energy."""
+        as a stop at the minimum. Only one the inverter raised a little itself (STOP_RAISED_SOC) does, and then the
+        SoC it stopped at gives the energy above this minimum."""
         return self.settings.inverter_min_soc
 
     def max_soc(self) -> float:
@@ -785,21 +789,36 @@ class Engine:
         if soc is None or power is None:
             return
         idle = abs(power) < STOP_IDLE_W
+        if not idle:
+            self.last_flow = "charge" if power > 0 else "discharge"
         limits = {"full": self.max_soc(), "empty": self.min_soc()}
         for kind, limit in limits.items():
-            at_limit = soc >= limit - STOP_SOC_MARGIN if kind == "full" else soc <= limit + STOP_SOC_MARGIN
-            away = soc < limit - STOP_REARM_SOC if kind == "full" else soc > limit + STOP_REARM_SOC
+            if kind == "full":
+                at_limit = soc >= limit - STOP_SOC_MARGIN
+            else:
+                # The inverter may raise its own minimum a little (5 to 6 %), and the SoC springs back up a step once
+                # the load is off: a stop after discharging, this close to the minimum, is at the minimum too
+                at_limit = soc <= limit + STOP_SOC_MARGIN or (
+                    self.last_flow == "discharge" and soc <= limit + STOP_RAISED_SOC + STOP_SOC_MARGIN)
+            away = soc < limit - STOP_REARM_SOC if kind == "full" else soc > limit + STOP_RAISED_SOC + STOP_REARM_SOC
             if away and self.stop_done.get(kind):
                 self.stop_done[kind] = False
                 self.dirty = True
             if not (at_limit and idle) or self.stop_done.get(kind):
                 self.stop_since.pop(kind, None)
+                self.stop_low.pop(kind, None)
                 continue
             since = self.stop_since.setdefault(kind, now)
+            self.stop_low[kind] = min(self.stop_low.get(kind, soc), soc)
             if now - since < STOP_HOLD_S:
+                continue
+            low = self.stop_low.pop(kind, soc)
+            if kind == "empty" and low > limit + STOP_RAISED_SOC:
+                self.stop_since.pop(kind, None)  # it never came within the raised minimum: not a stop there
                 continue
             self.stop_done[kind] = True
             self.stop_since.pop(kind, None)
+            stop_soc = low if kind == "empty" and low > limit + STOP_SOC_MARGIN else None
             word = "maximum" if kind == "full" else "minimum"
             total_before = total_after = 0.0
             counted = False
@@ -808,8 +827,9 @@ class Engine:
                     continue
                 model = self.models.setdefault(pack.topic, PackModel())
                 before = self.energy_kwh(pack)
-                setter = model.set_full if kind == "full" else model.set_empty
-                for message in setter(pack, now, self.settings):
+                messages = (model.set_full(pack, now, self.settings) if kind == "full"
+                            else model.set_empty(pack, now, self.settings, stop_soc))
+                for message in messages:
                     self.log(message, pack.name, "info", now)
                 after = self.energy_kwh(pack)
                 if before is not None and after is not None:
@@ -821,7 +841,8 @@ class Engine:
                     counted = True
             off = (f": the stored energy of the packs in was {total_before:.2f} kWh, now {total_after:.2f} kWh "
                    f"({total_before - total_after:+.2f} kWh)") if counted else ""
-            self.log(f"the inverter stopped at its {word} SoC ({limit:.0f} %){off}", None, "info", now)
+            raised = f", raised: stopped at {stop_soc:.1f} %" if stop_soc is not None else ""
+            self.log(f"the inverter stopped at its {word} SoC ({limit:.0f} %{raised}){off}", None, "info", now)
             self.dirty = self.urgent = True
 
     # --- charge taper ------------------------------------------------------------------------------------------
