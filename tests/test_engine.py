@@ -1140,6 +1140,83 @@ def test_stored_energy_is_checked_against_the_bms(tmp_path):
     assert all(p["bms_energy_kwh"] is not None and p["bms_diff_kwh"] is not None for p in snap["packs"])
 
 
+def test_the_page_compares_the_energy_above_the_minimum_with_the_remaining_the_batteries_report(tmp_path):
+    left = dict(zip(PACKS, (5556.0, 7375.0, 7055.0)))
+    for low, below in ((-5.0, 0.0025), (0.0, 0.05)):  # the inverter's 5 % is a real 0.25 % with the scaling, else 5 %
+        e, _ = setup(tmp_path / str(low))
+        e.settings.controller_min_soc = low
+        for p in PACKS:
+            e.models[p].bms_ratio = [15000.0] * 3
+            e.models[p].bms_wh, e.models[p].energy_wh = 7000.0, 7500.0
+            e.on_mqtt(f"{p}/info", raw(info(remaining=left[p])), T0)
+            e.models[p].bms_wh = 7000.0
+        e.on_mqtt(f"{CTRL}/info", raw(info(total=66120, remaining=19986, power=0, SOC=41.0)), T0)
+        snap = e.snapshot(T0)
+        s = snap["system"]
+        assert s["stored_bms_usable_kwh"] == 21.0 and s["stored_usable_kwh"] == 22.5
+        assert abs(s["controller_usable_kwh"] - (19.986 - 45 * below)) < 0.011
+        assert abs(s["stored_bms_controller_diff_kwh"] - (21.0 - s["controller_usable_kwh"])) < 0.011
+        assert abs(s["stored_bms_kwh"] - s["reserve_kwh"] - 21.0) < 0.011  # what Predbat gets, less its reserve
+        for d in snap["packs"]:
+            assert d["stored_usable_kwh"] == 7.0 and d["energy_usable_kwh"] == 7.5
+            assert abs(d["remaining_usable_kwh"] - (left[d["topic"]] / 1000 - 15 * below)) < 0.011
+            assert abs(d["remaining_diff_kwh"] - (7.0 - d["remaining_usable_kwh"])) < 0.011
+        assert abs(sum(d["remaining_usable_kwh"] for d in snap["packs"]) - s["controller_usable_kwh"]) < 0.03
+
+
+def test_the_controller_is_only_compared_with_the_packs_that_are_in(tmp_path):
+    e = _with_a_pack_asleep(tmp_path, 96.5)
+    s = e.snapshot(T0 + 10)["system"]
+    usable = [e.models[p].bms_wh / 1000 for p in PACKS]
+    assert s["packs_held"] == [PACKS[1]] and abs(s["stored_bms_usable_kwh"] - sum(usable)) < 0.02
+    assert abs(s["stored_bms_controller_diff_kwh"] + s["controller_usable_kwh"] - usable[0] - usable[2]) < 0.02
+    caps = [e.capacity_kwh(e.packs[p])[0] for p in PACKS]
+    left = e.packs[CTRL].remaining_wh / 1000 - 0.05 * (caps[0] + caps[2])  # the reserve of the two that are in
+    assert abs(s["controller_usable_kwh"] - left) < 0.02
+
+
+def test_the_controller_is_not_compared_without_a_pack_in_or_while_one_is_paused(tmp_path):
+    for i, out in enumerate((PACKS, PACKS[:1])):
+        e, _ = setup(tmp_path / str(i))
+        feed(e, T0)
+        run(e, T0)
+        assert e.snapshot(T0)["system"]["controller_usable_kwh"] is not None
+        feed(e, T0 + 10, **{p: {"pause": "PAUSED"} for p in out})
+        run(e, T0 + 10)
+        s = e.snapshot(T0 + 10)["system"]
+        assert s["stored_bms_usable_kwh"] > 0 and s["controller_kwh"] is not None
+        assert s["controller_usable_kwh"] is None and s["stored_bms_controller_diff_kwh"] is None
+    e = _with_a_pack_asleep(tmp_path / "asleep", 96.5)
+    feed(e, T0 + 20, **{p: _asleep(96.5) for p in PACKS})
+    s = e.snapshot(T0 + 20)["system"]
+    assert s["stored_bms_usable_kwh"] > 0 and s["controller_usable_kwh"] is None
+
+
+def test_an_empty_bms_figure_is_not_taken_as_missing(tmp_path):
+    e, _ = setup(tmp_path)
+    e.settings.inverter_min_soc = 0.0
+    feed(e, T0)
+    for p in PACKS:
+        e.models[p].bms_wh, e.models[p].energy_wh = 0.0, 1500.0
+    s = e.snapshot(T0)["system"]
+    assert s["stored_bms_usable_kwh"] == 0.0 and s["stored_bms_controller_diff_kwh"] == -s["controller_usable_kwh"]
+
+
+def test_a_pack_held_at_start_is_compared_with_the_controller(tmp_path):
+    e, _ = setup(tmp_path)
+    feed(e, T0)
+    run(e, T0)
+    before = e.snapshot(T0)["system"]
+    e.on_bus_at_stop = set(PACKS)
+    e._held_at_start = lambda pack, now: pack.topic == PACKS[1]
+    e.packs[PACKS[1]].lwt = "offline"
+    e.packs[PACKS[1]].last_seen = 0.0
+    assert e.status(e.packs[PACKS[1]], T0) == "offline"
+    s = e.snapshot(T0)["system"]
+    for key in ("controller_usable_kwh", "stored_bms_controller_diff_kwh"):
+        assert s[key] is not None and abs(s[key] - before[key]) < 0.02
+
+
 def test_a_raised_minimum_to_hold_the_battery_is_no_stop(tmp_path):
     e, _ = setup(tmp_path)
     run(e, T0)

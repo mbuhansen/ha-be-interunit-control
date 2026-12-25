@@ -49,9 +49,9 @@ Status: first version, not yet run live.
   100 W a minute while that cell is still at 4.095 V (held while it is below), never below 400 W per pack and never
   raised again, until the controller reports 100 % or the system discharges. Then the
   rate it had is written back, also after an add-on restart.
-- **Check against the BMS**: next to each figure, the BMS's own (its SoC times the capacity) and the difference, per
-  pack and for the system (`sensor.be_interunit_control_bms_difference`), so it can be followed over time how far
-  apart they are.
+- **Check against the BMS**: the overview compares the stored energy above the inverter's minimum with the remaining
+  energy the controller and each pack report. `sensor.be_interunit_control_bms_difference` (and one per pack) is the
+  counted energy minus the BMS's SoC times the capacity, so it can be followed over time how far apart they are.
 - **Predbat's scale**: Predbat counts its battery from 0 to `soc_max` with its reserve (5 %) inside `soc_kw`, where
   the inverter stops. So the sensors give it that scale: the capacity is the counted one / 0.95 and the stored energy
   is the counted energy above the minimum plus 5 % of that capacity. At the inverter's stop it shows Predbat's

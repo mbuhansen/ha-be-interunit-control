@@ -38,7 +38,10 @@ stop buttons. The watch and needed thresholds are the same for every type; for L
 
 ## Pages
 
-- **Overview**: stored energy, capacity online and missing, the controller, and one card per pack.
+- **Overview**: stored energy, capacity online and missing, the controller, and one card per pack. The stored energy is
+  what can be taken out above the inverter's minimum, from the BMS-based figure; below it what the controller says is
+  left (for the packs that are in; not shown while a pack is paused) and the app's own count. Each pack is compared
+  with the remaining energy its own BMS reports.
 - **Zoom** (Cells and Balancing): Ctrl + wheel over a chart, drag to move, double-click to reset; on a phone pinch
   and drag with one finger. The charts of a page zoom together.
 - **Cells**: highest and lowest cell voltage, cell delta and SoC for the last 6–48 hours. Grey areas are periods when
@@ -112,7 +115,8 @@ never taken as a stop; the counting just goes on. Each stop is logged with the s
 **Controller SoC minimum** (same place, 0 % by default) is the lower limit of the SoC scaling in the controller's
 Battery-Emulator; use the same number, also when it is negative. To check it, compare the controller's real and scaled
 SoC: with −5, a real 5 % shows as 9.52 %. The upper limit is taken to be 100 %, and the packs' own emulators are
-taken to have no scaling. The BMS and controller figures on the overview are shown on that same scale.
+taken to have no scaling. The overview uses it to take what lies below the inverter's minimum off the remaining energy
+the controller and the packs report.
 
 **Calibrate stored energy to the BMS** (under **Settings → Energy counting**) sets the count of every pack that is
 online to the BMS's own figure, for when the packs' SoCs agree and the count has drifted. Counting goes on from there;

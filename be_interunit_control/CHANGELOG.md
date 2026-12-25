@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.14
+
+- The overview shows the stored energy above the inverter's minimum, from the BMS-based figure Predbat uses, and
+  compares it with the remaining energy the controller and each pack report, without the reserve added to either. The
+  app's own count is shown below. The sensors are unchanged.
+
 ## 0.12.13
 
 - Fixed: the usable capacity measured by the BMS at full came out too high (about 49 kWh where the inverter and the

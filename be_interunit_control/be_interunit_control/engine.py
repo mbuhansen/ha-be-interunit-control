@@ -513,6 +513,18 @@ class Engine:
         cap, _ = self.capacity_kwh(pack)
         return min(cap, model.bms_wh / 1000.0 + cap * self.settings.inverter_min_soc / 100.0)
 
+    def predbat_kwh(self, pack: Pack) -> float:
+        """The BMS-based energy, or the counted one until its BMS has been heard."""
+        smooth = self.bms_smooth_kwh(pack)
+        return smooth if smooth is not None else self.energy_kwh(pack) or 0.0
+
+    def remaining_usable_kwh(self, wh: float, cap: float) -> float:
+        """For comparison: the remaining energy a BMS (or the controller, the sum of them) reports, above the inverter's
+        minimum. It is counted from the packs' real 0 %, which the controller's scaling may put near that minimum.
+        cap: the capacity it belongs to, on Predbat's scale."""
+        low = self.settings.controller_min_soc
+        return max(0.0, wh / 1000.0 - cap * low / (100.0 - low) - cap * self.settings.inverter_min_soc / 100.0)
+
     def bms_energy_kwh(self, pack: Pack) -> float | None:
         """For comparison only: the BMS's own figure, its SoC brought to the inverter's scale, times the capacity."""
         soc = pack.get("SOC") if pack.get("SOC") is not None else pack.soc
@@ -561,7 +573,7 @@ class Engine:
         base = self.settings.inverter_min_soc
         total_kwh = 0.0
         # What is really in: the controller only sees these, and the decisions depend on them
-        in_kwh = in_stored = 0.0
+        in_kwh = in_stored = in_bms = 0.0
         counted: list[Pack] = []
         pending: list[Pack] = []
         for pack in packs:
@@ -573,6 +585,7 @@ class Engine:
                 counted.append(pack)
                 in_kwh += self.capacity_kwh(pack)[0]
                 in_stored += self.energy_kwh(pack) or 0.0
+                in_bms += self.predbat_kwh(pack)
             elif shown:
                 pending.append(pack)
         held: list[str] = []
@@ -594,6 +607,7 @@ class Engine:
             if start and pack.topic in self.on_bus_at_stop:
                 in_kwh += cap
                 in_stored += energy
+                in_bms += self.predbat_kwh(pack)
             else:
                 held.append(pack.name)
         others_heard = bool(counted)
@@ -623,11 +637,7 @@ class Engine:
             energy = self.energy_kwh(pack)
             if energy is not None:
                 stored_kwh += energy
-            smooth = self.bms_smooth_kwh(pack)
-            if smooth is not None:
-                stored_bms_kwh += smooth
-            elif energy is not None:
-                stored_bms_kwh += energy  # not heard from its BMS yet: the counted figure
+            stored_bms_kwh += self.predbat_kwh(pack)
             bms = self.bms_energy_kwh(pack)
             if bms is None:
                 bms_complete = False
@@ -636,6 +646,11 @@ class Engine:
         out = [p.name for p in packs if p not in counted]
         controller = self.controller_of()
         ctrl_wh = controller.remaining_wh if controller is not None and controller.online(now) else None
+        # The controller adds up the packs whose contactors are closed. A paused pack may have them open or closed, which
+        # it does not tell, so there is nothing to compare with then
+        paused = any(self.status(p, now) == "paused" for p in packs)
+        ctrl_usable = self.remaining_usable_kwh(ctrl_wh, in_kwh) if ctrl_wh is not None and in_kwh and not paused else None
+        in_usable = max(0.0, in_bms - in_kwh * base / 100.0)
         if ctrl_wh is not None and self.settings.controller_min_soc:
             # It is above the real 0 %: add what lies between that and the controller's 0 % (or take it off)
             ctrl_wh -= in_kwh * 1000.0 * self.settings.controller_min_soc / (100.0 - self.settings.controller_min_soc)
@@ -660,6 +675,10 @@ class Engine:
             "stored_bms_soc": round(stored_bms_kwh / online_kwh * 100.0, 1) if online_kwh else None,
             "stored_bms_usable_kwh": round(max(0.0, stored_bms_kwh - reserve), 2) if known else None,
             "stored_bms_diff_kwh": round(stored_bms_kwh - stored_kwh, 2) if known else None,
+            # For the page: what the controller says is left above the minimum, and how far the BMS-based figure of the
+            # packs that are in (the controller sees only them) is from it
+            "controller_usable_kwh": round(ctrl_usable, 2) if ctrl_usable is not None else None,
+            "stored_bms_controller_diff_kwh": round(in_usable - ctrl_usable, 2) if ctrl_usable is not None else None,
             # The check against the BMS: its SoC times the capacity, and the controller's own remaining energy
             "bms_kwh": round(bms_kwh, 2) if bms_complete and online_kwh else None,
             "bms_diff_kwh": round(stored_kwh - bms_kwh, 2) if bms_complete and online_kwh else None,
@@ -1659,6 +1678,8 @@ class Engine:
             cap, source = self.capacity_kwh(pack)
             level, reason = model.need(self.settings, now)
             d = pack.to_dict(now)
+            left = self.remaining_usable_kwh(pack.remaining_wh, cap) if pack.remaining_wh is not None else None
+            smooth = model.bms_wh if model.bms_wh is not None else model.energy_wh
             d.update(
                 {
                     "status": self.status(pack, now),
@@ -1671,6 +1692,10 @@ class Engine:
                     "energy_kwh": round(self.energy_kwh(pack), 2) if model.energy_wh is not None else None,
                     "bms_energy_kwh": round(self.bms_energy_kwh(pack), 2) if self.bms_energy_kwh(pack) is not None else None,
                     "bms_smooth_kwh": round(self.bms_smooth_kwh(pack), 2) if model.bms_wh is not None else None,
+                    # For the page, above the inverter's minimum: the BMS-based energy and what the BMS says is left
+                    "stored_usable_kwh": round(smooth / 1000.0, 2) if smooth is not None else None,
+                    "remaining_usable_kwh": round(left, 2) if left is not None else None,
+                    "remaining_diff_kwh": round(smooth / 1000.0 - left, 2) if smooth is not None and left is not None else None,
                     "bms_diff_kwh": round(self.energy_kwh(pack) - self.bms_energy_kwh(pack), 2)
                     if model.energy_wh is not None and self.bms_energy_kwh(pack) is not None
                     else None,

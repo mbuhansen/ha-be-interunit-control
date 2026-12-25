@@ -16,17 +16,17 @@ const T = {
     none: "ingen", of_total: "af {0} kWh i alt", reserve: "reserve {0} kWh", compare: "Sammenlign: {0}",
     soc: "SoC", capacity: "Brugbar kapacitet", energy: "Lagret", delta_full: "Delta ved fuld", delta_now: "Delta nu",
     voltage: "Spænding", power: "Effekt", gap: "Spændingsforskel", last_bal: "Sidst balanceret", need: "Behov",
-    source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "BMS ved fuld", src_counted: "talt mellem fuld og inverterens minimum", anchor_soc: "foreløbig, fra SoC", anchor_bms: "kalibreret til BMS", calib: "Kalibrér lagret energi til BMS", calib_hint: "Sætter den talte energi til BMS'ens værdi for alle pakker, der er online. Den lærte kapacitet røres ikke. Bedst når batteriet har hvilet lidt.", calib_confirm: "Sæt lagret energi til BMS'ens værdi for alle pakker, der er online?", calib_done: "Kalibreret til BMS", anchor_full: "inverterens maksimum", bms_cmp: "BMS {0} kWh · afvigelse {1} kWh", ctrl_cmp: "controller {0} kWh · afvigelse {1} kWh",
+    source: "kilde", learned: "lært", bms: "BMS, foreløbig", soh: "SOH, beregnet", nominal: "nominel", src_full: "BMS ved fuld", src_counted: "talt mellem fuld og inverterens minimum", anchor_soc: "foreløbig, fra SoC", anchor_bms: "kalibreret til BMS", calib: "Kalibrér lagret energi til BMS", calib_hint: "Sætter den talte energi til BMS'ens værdi for alle pakker, der er online. Den lærte kapacitet røres ikke. Bedst når batteriet har hvilet lidt.", calib_confirm: "Sæt lagret energi til BMS'ens værdi for alle pakker, der er online?", calib_done: "Kalibreret til BMS", anchor_full: "inverterens maksimum", bms_cmp: "Batteriets remaining {0} kWh · afvigelse {1} kWh", ctrl_cmp: "Controller {0} kWh · afvigelse {1} kWh",
     info_label: "Forklaring",
-    info_stored: "Lagret energi: appens egen optælling af strømmen ind og ud af pakkerne.",
-    info_bms: "BMS: hver pakkes SoC gange den kapacitet, appen regner med for pakken, lagt sammen.",
-    info_ctrl: "Controller: den restenergi i kWh, som pakkernes BMS'er selv oplyser, lagt sammen af controlleren.",
+    info_stored: "Lagret energi: det, der kan tages ud over inverterens minimum, efter BMS'ernes SoC og udjævnet. Predbat bruger samme tal plus reserven under minimum.",
+    info_counted: "Talt: appens egen optælling af strømmen ind og ud af pakkerne, også over minimum.",
+    info_ctrl: "Controller: den restenergi i kWh, som pakkernes BMS'er selv oplyser, lagt sammen af controlleren. Det, der ligger under inverterens minimum, er trukket fra.",
     info_auto: "Automatisk balancering: starter selv en balancering, når det planlagte vindue åbner, og stopper den igen. Har en pakke med højere spænding end de andre ventet 10 minutter på at koble ind, starter den også selv hjælp til ind-kobling, uden at spørge. Det sker først, når systemet har afladet i 15 minutter, og ikke hvis der kommer en opladning inden for 3 timer, som de andre pakker rækker til.",
     info_taper: "Bremse ladning ved fuld: når én pakke er foran de andre nær fuld, sænkes inverterens ladeeffekt gradvist. Den gamle værdi skrives tilbage bagefter.",
     info_rejoin: "Hjælp ind-kobling: gør pakken med højeste spænding til hovedpakke. Controlleren sættes på pause, alle kontaktorer åbnes, og når der ikke løber strøm, lukker controlleren den højeste pakke ind først. De andre følger via pre-join. Batteriet er helt frakoblet i mindst 10 sekunder.",
     info_rejoin_when: "Det kræver, at en pakke venter på at koble ind, og at systemet aflader med mindst 300 W. Her på siden spørges der først; knappen i Home Assistant starter med det samme.",
     info_abort: "Afbryd alt: stopper balancering og hjælp til ind-kobling og lader alle pakker komme ind igen.",
-    info_diff: "BMS og controller må gerne afvige lidt fra hinanden: SoC er afrundet, og BMS'erne regner med deres egen kapacitet. Afvigelsen på hver linje er lagret energi minus tallet. Alle tal er på inverterens skala.", anchor_empty: "inverterens minimum", inv_power: "Inverter {0} kW · pakker {1} kW", inv_min: "{0} kWh over minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh over minimum",
+    info_diff: "Afvigelsen er lagret energi minus controllerens tal, kun for de pakker, der er inde: controlleren ser ikke de andre. Lidt afvigelse er normal, for SoC er afrundet.", anchor_empty: "inverterens minimum", inv_power: "Inverter {0} kW · pakker {1} kW", above_min: "over inverterens minimum ({0} %)", counted_kwh: "Talt {0} kWh", usable_over: "{0} kWh over minimum",
     st_online: "Online", st_balancing: "Balancerer", st_offline: "Offline", st_fault: "Fejl", st_paused: "Pauset", fl_auto: "Auto", fl_excluded: "Ikke auto-balancering", fl_next: "Balancér ved næste opladning",
     st_waiting_to_reconnect: "Venter på ind-kobling",
     need_ok: "OK", need_watch: "Hold øje", need_needed: "Nødvendig",
@@ -71,17 +71,17 @@ const T = {
     none: "none", of_total: "of {0} kWh in total", reserve: "reserve {0} kWh", compare: "Compare: {0}",
     soc: "SoC", capacity: "Usable capacity", energy: "Stored", delta_full: "Delta at full", delta_now: "Delta now",
     voltage: "Voltage", power: "Power", gap: "Voltage gap", last_bal: "Last balanced", need: "Need",
-    source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "BMS at full", src_counted: "counted between full and the inverter's minimum", anchor_soc: "preliminary, from the SoC", anchor_bms: "calibrated to the BMS", calib: "Calibrate stored energy to the BMS", calib_hint: "Sets the counted energy to the BMS's figure for every pack that is online. The learned capacity is not touched. Best when the battery has rested a while.", calib_confirm: "Set stored energy to the BMS's figure for every pack that is online?", calib_done: "Calibrated to the BMS", anchor_full: "inverter's maximum", bms_cmp: "BMS {0} kWh · difference {1} kWh", ctrl_cmp: "controller {0} kWh · difference {1} kWh",
+    source: "source", learned: "learned", bms: "BMS, preliminary", soh: "SOH, calculated", nominal: "nominal", src_full: "BMS at full", src_counted: "counted between full and the inverter's minimum", anchor_soc: "preliminary, from the SoC", anchor_bms: "calibrated to the BMS", calib: "Calibrate stored energy to the BMS", calib_hint: "Sets the counted energy to the BMS's figure for every pack that is online. The learned capacity is not touched. Best when the battery has rested a while.", calib_confirm: "Set stored energy to the BMS's figure for every pack that is online?", calib_done: "Calibrated to the BMS", anchor_full: "inverter's maximum", bms_cmp: "Battery's remaining {0} kWh · difference {1} kWh", ctrl_cmp: "Controller {0} kWh · difference {1} kWh",
     info_label: "Explanation",
-    info_stored: "Stored energy: the app's own count of the power in and out of the packs.",
-    info_bms: "BMS: each pack's SoC times the capacity the app uses for that pack, added up.",
-    info_ctrl: "Controller: the remaining energy in kWh the packs' BMSs report themselves, added up by the controller.",
+    info_stored: "Stored energy: what can be taken out above the inverter's minimum, from the BMSs' SoC and smoothed. Predbat uses the same figure plus the reserve below the minimum.",
+    info_counted: "Counted: the app's own count of the power in and out of the packs, also above the minimum.",
+    info_ctrl: "Controller: the remaining energy in kWh the packs' BMSs report themselves, added up by the controller. What lies below the inverter's minimum is taken off.",
     info_auto: "Automatic balancing: starts a balancing when the planned window opens and stops it again. When a pack with a higher voltage than the others has waited 10 minutes to join, it also starts the rejoin assist, without asking. Only once the system has discharged for 15 minutes, and not when a charge comes within 3 hours that the other packs last until.",
     info_taper: "Charge taper near full: when one pack is ahead of the others near full, the inverter's charge rate is lowered step by step. The old value is written back afterwards.",
     info_rejoin: "Rejoin assist: makes the pack with the highest voltage the main pack. The controller is paused, every contactor opens, and once no current flows the controller closes the highest pack first. The others follow by pre-join. The battery is fully disconnected for at least 10 seconds.",
     info_rejoin_when: "It needs a pack that waits to join, and the system discharging with at least 300 W. This page asks first; the button in Home Assistant starts at once.",
     info_abort: "Abort all: stops a balancing and the rejoin assist and lets every pack in again.",
-    info_diff: "BMS and controller may differ a little: the SoC is rounded, and the BMSs use their own capacity. The difference on each line is the stored energy minus that figure. All figures are on the inverter's scale.", anchor_empty: "inverter's minimum", inv_power: "Inverter {0} kW · packs {1} kW", inv_min: "{0} kWh above the minimum · minimum {1} % = {2} kWh", usable_over: "{0} kWh above the minimum",
+    info_diff: "The difference is the stored energy minus the controller's figure, only for the packs that are in: the controller does not see the others. A little is normal, as the SoC is rounded.", anchor_empty: "inverter's minimum", inv_power: "Inverter {0} kW · packs {1} kW", above_min: "above the inverter's minimum ({0} %)", counted_kwh: "Counted {0} kWh", usable_over: "{0} kWh above the minimum",
     st_online: "Online", st_balancing: "Balancing", st_offline: "Offline", st_fault: "Fault", st_paused: "Paused", fl_auto: "Auto", fl_excluded: "No auto balancing", fl_next: "Balance at next charge",
     st_waiting_to_reconnect: "Waiting to reconnect",
     need_ok: "OK", need_watch: "Watch", need_needed: "Needed",
@@ -167,6 +167,12 @@ const SETTING_GROUPS = [
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const num = (v, d = 1) => (v === null || v === undefined || Number.isNaN(v) ? "–" : Number(v).toLocaleString(lang === "da" ? "da-DK" : "en-GB", { minimumFractionDigits: d, maximumFractionDigits: d }));
+// A difference, with its sign: rounded first, so that it never says "+0,0" or "-0,0"
+const signed = (v, d = 1) => {
+  if (v === null || v === undefined) return num(v, d);
+  const r = Number(v.toFixed(d)) || 0;
+  return (r > 0 ? "+" : "") + num(r, d);
+};
 const fmtTime = (ts, withDate = true) => {
   if (!ts) return "–";
   const d = typeof ts === "number" ? new Date(ts * 1000) : new Date(ts);
@@ -285,9 +291,10 @@ function pageOverview(view) {
   const cmp = S.compare && S.compare.state !== undefined ? `<div class="sub">${esc(t("compare", `${S.compare.state} ${S.compare.unit || ""}`))}</div>` : "";
   view.innerHTML = `
     <div class="row">
-      <div class="card"><h2>${t("stored")}${infoIcon("stored-info", ["info_stored", "info_bms", "info_ctrl", "info_diff"])}</h2><div class="hero">${num(sys.stored_kwh, 1)}<small>kWh</small></div>
-        <div class="sub">${sys.stored_soc != null ? num(sys.stored_soc, 0) + " %" : "–"} · ${esc(t("inv_min", num(sys.stored_usable_kwh, 1), num(sys.inverter_min_soc, 0), num(sys.reserve_kwh, 1)))}</div>
-        ${sys.bms_kwh != null ? `<div class="sub">${esc(t("bms_cmp", num(sys.bms_kwh, 1), num(sys.bms_diff_kwh, 1)))}</div>` : ""}${sys.controller_kwh != null ? `<div class="sub">${esc(t("ctrl_cmp", num(sys.controller_kwh, 1), num(sys.controller_diff_kwh, 1)))}</div>` : ""}${cmp}
+      <div class="card"><h2>${t("stored")}${infoIcon("stored-info", ["info_stored", "info_ctrl", "info_diff", "info_counted"])}</h2><div class="hero">${num(sys.stored_bms_usable_kwh, 1)}<small>kWh</small></div>
+        <div class="sub">${esc(t("above_min", num(sys.inverter_min_soc, 0)))}</div>
+        ${sys.controller_usable_kwh != null ? `<div class="sub">${esc(t("ctrl_cmp", num(sys.controller_usable_kwh, 1), signed(sys.stored_bms_controller_diff_kwh, 1)))}</div>` : ""}
+        <div class="sub">${esc(t("counted_kwh", num(sys.stored_usable_kwh, 1)))}</div>${cmp}
         ${sys.inverter_power_w != null ? `<div class="sub">${esc(t("inv_power", num(sys.inverter_power_w / 1000, 2), num(sys.packs_power_w / 1000, 2)))}</div>` : ""}</div>
       <div class="card"><h2>${t("online_cap")}</h2><div class="hero">${num(sys.capacity_online_kwh, 1)}<small>kWh</small></div>
         <div class="sub">${t("of_total", num(sys.capacity_total_kwh, 1))} · ${esc(t("usable_over", num(sys.usable_online_kwh, 1)))}</div></div>
@@ -326,7 +333,7 @@ function packCard(p) {
     <div class="bar" role="img" aria-label="SoC ${num(p.soc, 0)} %"><span style="width:${socW}%"></span></div>
     ${p.sleeping ? `<p class="sub">${t("frozen")}</p>` : ""}
     <dl class="kv">
-      <dt>${t("energy")}</dt><dd>${num(p.energy_kwh, 2)} kWh${p.energy_anchor ? ` <span class="sub">(${esc(t("anchor_" + p.energy_anchor))})</span>` : ""}${p.bms_energy_kwh != null ? `<br><span class="sub">${esc(t("bms_cmp", num(p.bms_energy_kwh, 2), num(p.bms_diff_kwh, 2)))}</span>` : ""}</dd>
+      <dt>${t("energy")}</dt><dd>${num(p.stored_usable_kwh, 2)} kWh${p.remaining_usable_kwh != null ? `<br><span class="sub">${esc(t("bms_cmp", num(p.remaining_usable_kwh, 2), signed(p.remaining_diff_kwh, 2)))}</span>` : ""}${p.energy_usable_kwh != null ? `<br><span class="sub">${esc(t("counted_kwh", num(p.energy_usable_kwh, 2)))}${p.energy_anchor ? ` (${esc(t("anchor_" + p.energy_anchor))})` : ""}</span>` : ""}</dd>
       <dt>${t("capacity")}</dt><dd>${num(p.capacity_kwh, 2)} kWh <span class="sub">(${esc(src)}${esc(when)}; ${esc(t("usable_over", num(p.usable_kwh, 2)))})</span></dd>
       <dt>${t("delta_now")}</dt><dd>${p.delta_mv != null ? num(p.delta_mv, 0) + " mV" : "–"}</dd>
       <dt>${t("delta_full")}</dt><dd>${p.delta_at_full_mv != null ? num(p.delta_at_full_mv, 0) + " mV" : "–"}</dd>
