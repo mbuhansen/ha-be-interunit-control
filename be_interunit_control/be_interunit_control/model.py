@@ -57,6 +57,7 @@ class PackModel:
         # The same frame from the BMS: moves with the counted DC energy and is pulled toward the BMS's own figure by
         # at most BMS_PULL_WH_H, so a jump in its SoC is spread out. Held while asleep and just after waking
         self.bms_wh: float | None = s.get("bms_wh")
+        self.bms_held = False  # held at full by the engine while the inverter is at its maximum: not kept over a restart
         self.awake_since: float | None = s.get("awake_since")
         self.anchor: str | None = s.get("anchor")  # "soc" (first guess), "bms" (calibrated by hand), "full", "empty" (the inverter's minimum)
         self.anchor_at: float | None = s.get("anchor_at")
@@ -238,7 +239,7 @@ class PackModel:
             self.energy_wh += dwh
             if self.swing is not None:
                 self.swing["net_wh"] += dwh
-            if self.bms_wh is not None:
+            if self.bms_wh is not None and not self.bms_held:
                 self.bms_wh += dwh
                 if bms_target is not None and (self.awake_since is None or now - self.awake_since >= BMS_WAKE_HOLD_S):
                     step = BMS_PULL_WH_H * dt / 3600.0
@@ -287,6 +288,10 @@ class PackModel:
         if not (sw and sw.get("from") == "full" and not sw.get("broken")):
             self.swing = {"from": "full", "net_wh": 0.0, "t": now, "broken": False, "learned": False}
         return events
+
+    def set_bms_full(self, pack: Pack, now: float, settings: Settings) -> None:
+        """Only the BMS-based energy: the usable capacity, while the inverter is stopped at its maximum."""
+        self.bms_wh = self.usable_wh(pack, now, settings.inverter_min_soc, settings.scale_factor)
 
     def calibrate(self, pack: Pack, soc: float, now: float, settings: Settings) -> tuple[float | None, float]:
         """Set the counted energy to the BMS's own figure (soc: the pack's, brought to the inverter's scale).

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.12
+
+- Stored energy (BMS) now equals the online capacity while the inverter is stopped at its maximum, so Predbat sees
+  100 %. A pack that balances or waits to come in counts as full there if it is at most 5 points below the maximum
+  (95 %), and a BMS that shows 99.5 % no longer pulls the figure down. It ends once 0.1 kWh has been discharged at
+  150 W or more, so one short load does not end it; from there each pack is pulled toward its BMS as before, a balancing pack from 10 minutes after it wakes. The counted
+  stored energy is unchanged.
+
 ## 0.12.11
 
 - New sensor `stored_energy_bms` (Stored energy (BMS)): the stored energy from the BMS, on Predbat's scale and with

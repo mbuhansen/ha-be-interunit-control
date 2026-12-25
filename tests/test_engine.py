@@ -851,6 +851,254 @@ def test_inverter_stopped_at_its_maximum_sets_every_pack_in_to_full(tmp_path):
     assert e.models[PACKS[0]].energy_wh < e.models[PACKS[0]].usable_wh(e.packs[PACKS[0]], T0 + 400) - 900
 
 
+def _stop_at_full(e, t, **packs):
+    """Two minutes idle at the inverter's maximum."""
+    for at in (t, t + 130):
+        feed(e, at, ctrl_soc=100.0, ctrl_power=0, **packs)
+        run(e, at)
+    return t + 130
+
+
+def _bms_figures(e, t):
+    s = e.snapshot(t)["system"]
+    return s["stored_bms_kwh"], s["capacity_online_kwh"]
+
+
+def _asleep(soc):
+    return {"soc": soc, "balancing": "Active", "bms": "STANDBY"}
+
+
+def _with_a_pack_asleep(tmp_path, soc):
+    e, _ = setup(tmp_path)
+    feed(e, T0, **{PACKS[1]: {"soc": soc}})
+    run(e, T0)
+    feed(e, T0 + 10, ctrl_soc=95.0, ctrl_power=3000, **{PACKS[1]: _asleep(soc)})
+    run(e, T0 + 10)
+    return e
+
+
+def test_at_the_inverters_maximum_the_bms_energy_is_the_capacity_until_a_discharge(tmp_path):
+    e = _with_a_pack_asleep(tmp_path, 96.5)
+    counted = e.models[PACKS[1]].energy_wh
+    packs = {PACKS[0]: {"soc": 99.5}, PACKS[1]: _asleep(96.5), PACKS[2]: {"soc": 100.0}}
+    t = _stop_at_full(e, T0 + 20, **packs)
+    stored, capacity = _bms_figures(e, t)
+    assert stored == capacity
+    assert e.models[PACKS[1]].energy_wh == counted  # the counted energy of the balancing pack is left alone
+    # An hour at full: the BMS at 99.5 % does not pull it down, nor does a load below 150 W
+    for _ in range(60):
+        t += 60
+        feed(e, t, ctrl_soc=100.0, ctrl_power=-140, **packs)
+        run(e, t)
+        assert _bms_figures(e, t) == (stored, capacity)
+    # One short load does not end it
+    feed(e, t + 5, ctrl_soc=100.0, ctrl_power=-3000, **packs)
+    run(e, t + 5)
+    t = _stop_at_full(e, t + 10, **packs)
+    assert _bms_figures(e, t) == (stored, capacity)
+    # 100 Wh does, without a jump: the awake pack goes toward its BMS, the sleeping one stays
+    for _ in range(41):
+        t += 60
+        feed(e, t, ctrl_soc=100.0, ctrl_power=-150, **packs)
+        run(e, t)
+        if e.full_hold is None:
+            break
+    assert e.full_hold is None and capacity - _bms_figures(e, t)[0] < 0.4
+    asleep = e.models[PACKS[1]].bms_wh
+    for _ in range(30):
+        t += 60
+        feed(e, t, ctrl_soc=99.8, ctrl_power=-150, **packs)
+        run(e, t)
+    m = e.models[PACKS[0]]
+    assert m.bms_wh < m.usable_wh(e.packs[PACKS[0]], t) - 50
+    assert e.models[PACKS[1]].bms_wh == asleep
+    # Awake for 10 minutes: pulled toward its BMS as well, at most 0.5 kWh an hour
+    packs[PACKS[1]] = {"soc": 96.5}
+    for _ in range(21):
+        t += 60
+        feed(e, t, ctrl_soc=99.8, ctrl_power=-150, **packs)
+        run(e, t)
+    assert 50 < asleep - e.models[PACKS[1]].bms_wh < 100
+
+
+def test_a_pack_that_fell_asleep_below_95_is_not_counted_as_full(tmp_path):
+    for soc, full in ((94.5, False), (95.0, True)):
+        e = _with_a_pack_asleep(tmp_path / str(soc), soc)
+        before = e.models[PACKS[1]].bms_wh
+        t = _stop_at_full(e, T0 + 20, **{PACKS[1]: _asleep(soc)})
+        m = e.models[PACKS[1]]
+        stored, capacity = _bms_figures(e, t)
+        assert (stored == capacity) is full
+        assert m.bms_wh == (m.usable_wh(e.packs[PACKS[1]], t) if full else before)
+
+
+def test_full_again_after_a_small_discharge_or_a_restart_is_held_too(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    packs = {p: {"soc": 99.0} for p in PACKS}
+    t = _stop_at_full(e, T0 + 10, **packs)
+    for _ in range(4):
+        t += 60
+        feed(e, t, ctrl_soc=99.6, ctrl_power=-3000, currents=(-2.6, -2.6, -2.6), **packs)
+        run(e, t)
+    # Idle after a discharge is no stop at full
+    t = _stop_at_full(e, t + 120, **packs)
+    assert e.full_hold is None and _bms_figures(e, t)[0] < _bms_figures(e, t)[1]
+    feed(e, t + 60, ctrl_soc=99.8, ctrl_power=2000, **packs)
+    run(e, t + 60)
+    t = _stop_at_full(e, t + 120, **packs)
+    assert _bms_figures(e, t)[0] == _bms_figures(e, t)[1]
+    e.models[PACKS[0]].bms_wh -= 300
+    e.save(t)
+    e2 = Engine(Store(tmp_path), now=t + 10)
+    t = _stop_at_full(e2, t + 20, **packs)
+    assert _bms_figures(e2, t)[0] == _bms_figures(e2, t)[1]
+
+
+def _discharged_a_little(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    packs = {p: {"soc": 99.0} for p in PACKS}
+    t = _stop_at_full(e, T0 + 10, **packs)
+    for _ in range(4):
+        t += 60
+        feed(e, t, ctrl_soc=99.6, ctrl_power=-3000, currents=(-2.6, -2.6, -2.6), **packs)
+        run(e, t)
+    assert e.full_hold is None
+    return e, t, packs
+
+
+def test_a_restart_after_a_small_discharge_does_not_go_back_to_full(tmp_path):
+    e, t, packs = _discharged_a_little(tmp_path)
+    e.save(t)
+    e2 = Engine(Store(tmp_path), now=t + 10)
+    t = _stop_at_full(e2, t + 20, **packs)
+    assert e2.full_hold is None and _bms_figures(e2, t)[0] < _bms_figures(e2, t)[1]
+
+
+def test_a_discharge_while_the_controller_was_away_ends_the_hold(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    packs = {p: {"soc": 99.0} for p in PACKS}
+    t = _stop_at_full(e, T0 + 10, **packs)
+    e.on_mqtt(f"{CTRL}/status", b"offline", t + 5)
+    run(e, t + 5)
+    for p in PACKS:
+        e.models[p].bms_wh -= 250
+    t += 1200
+    feed(e, t, ctrl_soc=98.5, ctrl_power=0, **packs)
+    run(e, t)
+    assert e.full_hold is None and _bms_figures(e, t)[1] - _bms_figures(e, t)[0] > 0.5
+
+
+def test_a_low_pack_that_just_woke_is_not_full_but_is_once_charged_with_the_others(tmp_path):
+    e, _ = setup(tmp_path)
+    low = {PACKS[1]: _asleep(85.0)}
+    feed(e, T0, **{PACKS[1]: {"soc": 85.0}})
+    run(e, T0)
+    feed(e, T0 + 5, currents=(8.0, 0.0, 8.0), ctrl_soc=99.0, ctrl_power=6000, **low)
+    run(e, T0 + 5)
+    feed(e, T0 + 10, ctrl_soc=100.0, **low)
+    run(e, T0 + 10)
+    # Awake just before the two minutes are up: it still looks in
+    awake = {PACKS[1]: {"soc": 85.0}}
+    for at in (T0 + 125, T0 + 135):
+        feed(e, at, voltages=(392.0, 385.0, 392.0), ctrl_soc=100.0, **awake)
+        run(e, at)
+    assert e.status(e.packs[PACKS[1]], T0 + 135) == "online"
+    assert e.full_hold == [PACKS[0], PACKS[2]]
+    m = e.models[PACKS[1]]
+    assert m.bms_wh < 0.9 * m.usable_wh(e.packs[PACKS[1]], T0 + 135)
+    # In and charged with the others to a new stop, the SoC never far from the maximum
+    packs = {PACKS[1]: {"soc": 99.0}}
+    for t in range(int(T0) + 165, int(T0) + 300, 30):
+        feed(e, t, ctrl_soc=99.0, **packs)
+        run(e, t)
+    assert e.full_hold == [PACKS[0], PACKS[2]]
+    t += 30
+    feed(e, t, currents=(3.0, 3.0, 3.0), ctrl_soc=99.0, ctrl_power=3000, **packs)
+    run(e, t)
+    t = _stop_at_full(e, t + 10, **packs)
+    assert PACKS[1] in e.full_hold and _bms_figures(e, t)[0] == _bms_figures(e, t)[1]
+
+
+def test_the_figures_stay_equal_between_the_ticks(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    packs = {p: {"soc": 98.0} for p in PACKS}
+    t = _stop_at_full(e, T0 + 10, **packs)
+    held = [e.models[p].bms_wh for p in PACKS]
+    for at in (t + 5, t + 10, t + 15):
+        feed(e, at, ctrl_soc=100.0, **packs)
+    assert [e.models[p].bms_wh for p in PACKS] == held
+
+
+def test_a_held_pack_that_wakes_far_lower_is_let_go(tmp_path):
+    e = _with_a_pack_asleep(tmp_path, 96.0)
+    volts = (392.0, 385.0, 392.0)
+    feed(e, T0 + 15, volts, currents=(8.0, 0.0, 8.0), ctrl_soc=99.0, ctrl_power=6000, **{PACKS[1]: _asleep(96.0)})
+    run(e, T0 + 15)
+    t = _stop_at_full(e, T0 + 20, **{PACKS[1]: _asleep(96.0)})
+    assert PACKS[1] in e.full_hold
+    awake = {PACKS[1]: {"soc": 88.0}}
+    for i in range(1, 31):
+        feed(e, t + i * 30, volts, ctrl_soc=100.0, **awake)
+        run(e, t + i * 30)
+        if i == 15:
+            assert PACKS[1] in e.full_hold  # the SoC often jumps just after waking
+    m = e.models[PACKS[1]]
+    assert e.full_hold == [PACKS[0], PACKS[2]] and m.bms_wh < m.usable_wh(e.packs[PACKS[1]], t + 900)
+
+
+def test_a_pack_offline_at_the_stop_is_held_once_it_is_back(tmp_path):
+    e = _with_a_pack_asleep(tmp_path, 96.0)
+    packs = {PACKS[1]: _asleep(96.0)}
+    feed(e, T0 + 20, ctrl_soc=100.0, **packs)
+    run(e, T0 + 20)
+    feed(e, T0 + 150, ctrl_soc=100.0, **packs)
+    e.on_mqtt(f"{PACKS[1]}/status", b"offline", T0 + 150)
+    run(e, T0 + 150)
+    assert PACKS[1] not in e.full_hold
+    feed(e, T0 + 170, ctrl_soc=100.0, **packs)
+    run(e, T0 + 170)
+    stored, capacity = _bms_figures(e, T0 + 170)
+    assert PACKS[1] in e.full_hold and stored == capacity
+
+
+def test_a_moment_of_charging_after_a_discharge_is_no_new_stop_at_full(tmp_path):
+    e, t, packs = _discharged_a_little(tmp_path)
+    feed(e, t + 5, ctrl_soc=99.6, ctrl_power=200, **packs)
+    run(e, t + 5)
+    _stop_at_full(e, t + 10, **packs)
+    assert e.full_hold is None
+
+
+def test_a_damaged_hold_in_the_state_does_not_stop_the_start(tmp_path):
+    e, _ = setup(tmp_path)
+    e.full_hold, e.full_open = "x", "y"
+    e.save(T0)
+    state = e.store.load("state")
+    state["full_out_wh"] = "x"
+    e.store.save("state", state)
+    e2 = Engine(Store(tmp_path), now=T0 + 10)
+    assert e2.full_hold is None and e2.full_out_wh == 0.0
+
+
+def test_a_pack_near_full_that_waits_to_come_in_counts_as_full(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    packs = {PACKS[1]: {"soc": 96.5}}
+    volts = (392.0, 389.0, 392.0)
+    for at in (T0 + 10, T0 + 80):
+        feed(e, at, volts, currents=(8.0, 0.0, 8.0), ctrl_soc=99.0, ctrl_power=6000, **packs)
+        run(e, at)
+    assert e.status(e.packs[PACKS[1]], T0 + 80) == "waiting_to_reconnect"
+    for at in (T0 + 90, T0 + 220):
+        feed(e, at, volts, ctrl_soc=100.0, **packs)
+        run(e, at)
+    assert _bms_figures(e, T0 + 220)[0] == _bms_figures(e, T0 + 220)[1]
+
+
 def test_stored_energy_is_checked_against_the_bms(tmp_path):
     e, _ = setup(tmp_path)
     for p in PACKS:

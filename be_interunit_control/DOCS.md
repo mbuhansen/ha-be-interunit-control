@@ -163,6 +163,12 @@ with the counted DC energy and is pulled toward the BMS's own SoC (brought to th
 minutes after it wakes up, its figure is held. At the inverter's stops it is set like the counted one. The attributes
 give its difference to the counted figure and the figure per pack.
 
+While the inverter is stopped at its maximum, this figure is held at the capacity, so Predbat sees 100 %. A pack that
+balances or waits to come in counts as full there if it is at 95 % or more (5 points below the inverter's maximum),
+although it cannot be charged until it is in again. This ends once 0.1 kWh has been discharged at 150 W or more (a shorter
+load only shows while it lasts), when the inverter's SoC is 2 points below its maximum, or 0.5 points after a restart or
+a minute without the controller. It starts again at the next charge to full.
+
 A pack is counted in both as long as its energy is there, in or not: also while it balances (whoever started it), is
 paused, wakes up or waits to come in. Only a pack that is really out is taken off:
 

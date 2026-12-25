@@ -17,7 +17,7 @@ from typing import Any, Awaitable, Callable
 
 from . import VERSION
 from .balancing import Forecast, check_window, find_window, next_charge, parse_open_spot, parse_series, price_threshold
-from .model import PackModel
+from .model import BMS_WAKE_HOLD_S, PackModel
 from .pack import Pack
 from .profiles import PROFILES
 from .rejoin import CONTROLLER_GONE_S, DISCHARGE_W, Command, PackView, Rejoin, restore_all
@@ -48,6 +48,10 @@ COMPARE_EVERY_S = 60.0
 STOP_IDLE_W = 150.0  # the inverter stopped at its maximum or minimum: the controller's power within this
 STOP_HOLD_S = 120.0  # for this long
 STOP_SOC_MARGIN = 0.5  # the controller's SoC (what the inverter sees) this close to the limit
+FULL_NEAR_SOC = 5.0  # a pack that is not in (it balances) counts as full at a stop at the maximum, at most this far below it
+FULL_HOLD_OUT_WH = 100.0  # discharged since that stop: no longer full
+FULL_REOPEN_WH = 20.0  # charged since the last discharge: idle at the maximum is a stop there again
+FULL_GAP_S = 60.0  # longer without the controller: something may have been discharged unseen
 STOP_REARM_SOC = 2.0  # a new stop at the same limit counts once the SoC has been this far from it
 STOP_RAISED_SOC = 2.0  # the inverter raises its own minimum a little (5 to 6 %): a stop this far above it counts too
 JOIN_GAP_V = 1.5  # the emulator's own limit for letting a pack in
@@ -155,6 +159,17 @@ class Engine:
         self.stop_since: dict[str, float] = {}
         self.stop_low: dict[str, float] = {}  # the lowest SoC since the stop began: before it springs back up
         self.last_flow: str | None = None  # "charge" or "discharge": what the system did last before it went idle
+        # The packs whose BMS-based energy is held at full while the inverter stays at its maximum (None: not there)
+        hold = state.get("full_hold")
+        self.full_hold: list[str] | None = list(hold) if isinstance(hold, list) else None
+        out_wh = state.get("full_out_wh")
+        self.full_out_wh = float(out_wh) if isinstance(out_wh, (int, float)) else 0.0  # discharged since the stop
+        self.full_in_wh = 0.0  # charged since the last discharge
+        self.full_late: set[str] = set()  # not available at the stop: looked at once they are
+        self.full_said: set[str] = set()  # logged as counted as full while not in
+        self.full_open = bool(state.get("full_open", True))  # not discharged since the last charge: idle there is a stop
+        self.full_tick = 0.0
+        self.full_since: float | None = None
         self.stop_done: dict[str, bool] = {k: bool(v) for k, v in (state.get("stop_done") or {}).items()}
         self.plan: dict[str, Any] | None = None
         self._window_cache: tuple[Any, float, Any, str] | None = None  # (inputs, when, window, reason)
@@ -234,6 +249,9 @@ class Engine:
                 "needed_since": self.needed_since,
                 "taper": self.taper,
                 "stop_done": self.stop_done,
+                "full_hold": self.full_hold,
+                "full_out_wh": round(self.full_out_wh, 1),
+                "full_open": self.full_open,
             },
         )
         self.store.save("history", {t: list(v) for t, v in self.history.items()})
@@ -801,6 +819,9 @@ class Engine:
         controller = self.controller_of()
         if controller is None or not controller.online(now):
             self.stop_since.clear()
+            self.full_since = None
+            for model in self.models.values():
+                model.bms_held = False
             return
         soc = controller.get("SOC")  # the SoC the inverter sees
         power = controller.power
@@ -810,6 +831,7 @@ class Engine:
         if not idle:
             self.last_flow = "charge" if power > 0 else "discharge"
         limits = {"full": self.max_soc(), "empty": self.min_soc()}
+        stopped_full = False
         for kind, limit in limits.items():
             if kind == "full":
                 at_limit = soc >= limit - STOP_SOC_MARGIN
@@ -835,6 +857,7 @@ class Engine:
                 self.stop_since.pop(kind, None)  # it never came within the raised minimum: not a stop there
                 continue
             self.stop_done[kind] = True
+            stopped_full = stopped_full or kind == "full"
             self.stop_since.pop(kind, None)
             stop_soc = low if kind == "empty" and low > limit + STOP_SOC_MARGIN else None
             word = "maximum" if kind == "full" else "minimum"
@@ -845,8 +868,11 @@ class Engine:
                     continue
                 model = self.models.setdefault(pack.topic, PackModel())
                 before = self.energy_kwh(pack)
+                bms_before = model.bms_wh
                 messages = (model.set_full(pack, now, self.settings) if kind == "full"
                             else model.set_empty(pack, now, self.settings, stop_soc))
+                if kind == "full" and not self._counts_as_full(pack, limit, now):
+                    model.bms_wh = bms_before  # just awake and far below the others: it only looks in
                 for message in messages:
                     self.log(message, pack.name, "info", now)
                 after = self.energy_kwh(pack)
@@ -862,6 +888,78 @@ class Engine:
             raised = f", raised: stopped at {stop_soc:.1f} %" if stop_soc is not None else ""
             self.log(f"the inverter stopped at its {word} SoC ({limit:.0f} %{raised}){off}", None, "info", now)
             self.dirty = self.urgent = True
+        self._hold_full(soc, power, stopped_full, now)
+
+    def _hold_full(self, soc: float, power: float, stopped: bool, now: float) -> None:
+        """While the inverter is stopped at its maximum, the BMS-based energy is the capacity: Predbat must see 100 %.
+        A BMS that shows 99.5 % does not pull it down, and a pack that is not in counts as full too if its SoC is near
+        full. It ends once FULL_HOLD_OUT_WH has been discharged (one short load is no reason to leave 100 %); from
+        there each pack is pulled toward its BMS as usual. stopped: a new stop at the maximum was just taken."""
+        limit = self.max_soc()
+        dt = min(max(0.0, now - self.full_tick), FULL_GAP_S) if self.full_tick else 0.0
+        gap = not self.full_tick or now - self.full_tick > FULL_GAP_S  # a restart or the controller was away
+        self.full_tick = now
+        discharging = power <= -STOP_IDLE_W
+        if discharging:
+            self.full_out_wh += -power * dt / 3600.0
+            self.full_in_wh = 0.0
+            if self.full_hold is None:
+                self.full_open = False  # idle after a discharge is no stop at the maximum
+        if self.full_hold is not None and (
+            self.full_out_wh >= FULL_HOLD_OUT_WH
+            or soc < limit - STOP_REARM_SOC
+            or (gap and soc < limit - STOP_SOC_MARGIN)  # discharged while nobody looked
+        ):
+            self.full_hold = None
+            self.full_open = False
+            self.dirty = True
+        if power >= STOP_IDLE_W:
+            self.full_in_wh += power * dt / 3600.0
+            if self.full_in_wh >= FULL_REOPEN_WH:
+                self.full_open = True  # the next stop at the maximum is a new one
+        if soc < limit - STOP_SOC_MARGIN or abs(power) >= STOP_IDLE_W:
+            self.full_since = None
+        elif self.full_since is None:
+            self.full_since = now
+        if stopped or (self.full_open and self.full_since is not None and now - self.full_since >= STOP_HOLD_S):
+            self.full_open = False
+            self.full_out_wh = self.full_in_wh = 0.0
+            self.full_hold = []
+            self.full_late = {p.topic for p in self.pack_list()}
+            self.dirty = True
+        for pack in self.pack_list():
+            topic = pack.topic
+            model = self.models.setdefault(topic, PackModel())
+            status = self.status(pack, now)
+            if status == "online":
+                self.full_said.discard(topic)
+            if self.full_hold is not None and not discharging and self._available(pack, now) and pack.soc is not None:
+                full = self._counts_as_full(pack, limit, now)
+                if topic in self.full_late:
+                    self.full_late.discard(topic)
+                    if full and topic not in self.full_hold:
+                        self.full_hold.append(topic)
+                        if status != "online" and topic not in self.full_said:
+                            self.full_said.add(topic)
+                            self.log("not in, but near full while the inverter is at its maximum: counted as full in "
+                                     "the BMS-based energy", pack.name, "info", now)
+                elif (topic in self.full_hold and not full and not pack.sleeping
+                        and (model.awake_since is None or now - model.awake_since >= BMS_WAKE_HOLD_S)):
+                    self.full_hold.remove(topic)  # awake, not in and lower than it seemed asleep
+            model.bms_held = self.full_hold is not None and topic in self.full_hold and not discharging
+            if model.bms_held:
+                model.set_bms_full(pack, now, self.settings)
+                self.dirty = True
+
+    def _counts_as_full(self, pack: Pack, limit: float, now: float) -> bool:
+        """At a stop at the maximum: the packs on the DC bus, and of the others those near full."""
+        if not self._available(pack, now):
+            return False
+        if (self.status(pack, now) == "online" and pack.topic not in self.waiting_since
+                and (pack.topic in self.on_bus or not self.on_bus)):
+            return True
+        soc = pack.get("SOC") if pack.get("SOC") is not None else pack.soc
+        return soc is not None and self.settings.scaled_soc(soc) >= limit - FULL_NEAR_SOC
 
     # --- charge taper ------------------------------------------------------------------------------------------
 
