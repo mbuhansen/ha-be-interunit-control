@@ -5,16 +5,18 @@ from __future__ import annotations
 
 import time
 from datetime import datetime
-from statistics import median
+from statistics import median, median_low
 from typing import Any
 
 from .pack import Pack
 from .settings import Settings
 
-CAP_WINDOW_S = 180 * 86400.0  # the held capacity is the highest confirmed measurement this far back
-CAP_AGREE = 0.03  # a measurement counts once another one lies within 3 % of it
+CAP_WINDOW_S = 180 * 86400.0  # measurements older than this are not used
+CAP_AGREE = 0.03  # a counted measurement counts once another one lies within 3 % of it
 CAP_SAME_FULL_S = 6 * 3600.0  # full readings closer than this are one and the same full charge
 CAP_READINGS_KEPT = 400
+CAP_FULL_SOC = 98.0  # the BMS at full is only measured at this SoC or more: below it the SoC may lag behind the energy
+CAP_FULL_MEDIAN = 5  # the capacity from the BMS at full: the median of this many of the latest measurements
 DELTA_GAP_S = 120.0  # samples further apart than this do not belong to one measurement
 NOMINAL_WH = 22040.0  # without a pack to ask: a BMW i3 94Ah
 CAP_MIN_SHARE, CAP_MAX_SHARE = 0.35, 1.1  # a learned capacity outside this share of nominal is a measuring error
@@ -53,6 +55,15 @@ class PackModel:
         self.learned_at: float | None = s.get("learned_at")
         # Capacity measurements: {"t", "wh", "src": "full" (the BMS at full) or "counted" (Wh counted over a swing)}
         self.cap_readings: list[dict[str, Any]] = list(s.get("cap_readings", []))
+        # Up to 0.12.12 the BMS was measured at full at any SoC and the highest one held, which came out too high. Those
+        # (without a SoC) are dropped, and the energy counted down from that capacity is moved with it once, see step
+        self.cap_before: float | None = s.get("cap_before")
+        old = [r for r in self.cap_readings if r["src"] == "full" and "soc" not in r]
+        if old:
+            if not any(r["src"] == "counted" for r in self.cap_readings):
+                agree = [r["wh"] for r in old if any(o is not r and abs(o["wh"] - r["wh"]) <= CAP_AGREE * r["wh"] for o in old)]
+                self.cap_before = max(agree) if agree else None
+            self.cap_readings = [r for r in self.cap_readings if r not in old]
         self.energy_wh: float | None = s.get("energy_wh")
         # The same frame from the BMS: moves with the counted DC energy and is pulled toward the BMS's own figure by
         # at most BMS_PULL_WH_H, so a jump in its SoC is spread out. Held while asleep and just after waking
@@ -95,6 +106,7 @@ class PackModel:
             "learned_n": self.learned_n,
             "learned_at": self.learned_at,
             "cap_readings": self.cap_readings,
+            "cap_before": self.cap_before,
             "energy_wh": self.energy_wh,
             "bms_wh": self.bms_wh,
             "awake_since": self.awake_since,
@@ -118,15 +130,12 @@ class PackModel:
     def bms_estimate_wh(self) -> float | None:
         return median(self.bms_ratio) if len(self.bms_ratio) >= 3 else None
 
-    def held_capacity(self, now: float | None = None) -> dict[str, Any] | None:
-        """The highest confirmed measurement of the last 180 days. As old ones drop out it follows the pack's ageing
-        down; one stray high reading never counts, it needs a second within 3 %."""
+    def full_capacity(self, now: float | None = None) -> dict[str, Any] | None:
+        """The BMS at full: the median of the latest measurements, so one jump in the BMS does not come through
+        (of two the lowest: a measurement is rather too high than too low)."""
         now = now if now is not None else time.time()
-        recent = [r for r in self.cap_readings if now - r["t"] <= CAP_WINDOW_S]
-        confirmed = [
-            r for r in recent if any(o is not r and abs(o["wh"] - r["wh"]) <= CAP_AGREE * r["wh"] for o in recent)
-        ]
-        return max(confirmed, key=lambda r: r["wh"]) if confirmed else None
+        latest = [r for r in self.cap_readings if r["src"] == "full" and now - r["t"] <= CAP_WINDOW_S][-CAP_FULL_MEDIAN:]
+        return {"t": latest[-1]["t"], "wh": median_low(r["wh"] for r in latest), "src": "full"} if latest else None
 
     def counted_capacity(self, now: float | None = None) -> dict[str, Any] | None:
         """Counted between full and the inverter's minimum: the highest confirmed of the last 180 days, else the
@@ -140,14 +149,14 @@ class PackModel:
             return max(confirmed, key=lambda r: r["wh"])
         return recent[-1] if recent else None
 
-    def _add_reading(self, wh: float, now: float, src: str, nominal_wh: float) -> bool:
+    def _add_reading(self, wh: float, now: float, src: str, nominal_wh: float, soc: float | None = None) -> bool:
         if not (CAP_MIN_SHARE * nominal_wh <= wh <= CAP_MAX_SHARE * nominal_wh):
             return False
         last_full = next((r for r in reversed(self.cap_readings) if r["src"] == "full"), None)
         if src == "full" and last_full is not None and 0 <= now - last_full["t"] < CAP_SAME_FULL_S:
-            last_full["wh"] = round(wh, 1)  # still the same full charge: its latest (settled) value
+            last_full["wh"], last_full["soc"] = round(wh, 1), soc  # still the same full charge: its latest (settled) value
         else:
-            self.cap_readings.append({"t": now, "wh": round(wh, 1), "src": src})
+            self.cap_readings.append({"t": now, "wh": round(wh, 1), "src": src} | ({"soc": soc} if src == "full" else {}))
         self.cap_readings = [r for r in self.cap_readings if now - r["t"] <= CAP_WINDOW_S][-CAP_READINGS_KEPT:]
         return True
 
@@ -161,7 +170,9 @@ class PackModel:
         counted = self.counted_capacity(now)
         if counted:
             return counted["wh"] / (1.0 - base / 100.0), "counted"
-        held = self.held_capacity(now)
+        if self.cap_before is not None:  # until the energy is moved too, see _move_to_new_capacity
+            return self.cap_before * factor, "full"
+        held = self.full_capacity(now)
         if held:
             return held["wh"] * factor, held["src"]
         if self.bms_estimate_wh:
@@ -202,6 +213,7 @@ class PackModel:
         """Take one /info into account. Returns messages for the event log."""
         events: list[str] = []
         events += self._track_sleep(pack, now)
+        events += self._move_to_new_capacity(pack, now, settings)
         if not pack.usable(now):
             # No counting across a gap or over frozen values; a measuring run is broken off.
             self.last_t = self.last_p = None
@@ -221,8 +233,7 @@ class PackModel:
             self.anchor, self.anchor_at = "soc", now
 
         base = settings.inverter_min_soc
-        bms_soc = pack.get("SOC") if pack.get("SOC") is not None else pack.soc
-        bms_target = cap * max(0.0, settings.scaled_soc(bms_soc) - base) / (100.0 - base) if bms_soc is not None else None
+        bms_target = self._bms_target(pack, cap, settings)
         if self.bms_wh is None:
             self.bms_wh = bms_target
 
@@ -261,6 +272,33 @@ class PackModel:
         events += self._measure_edges(pack, now, settings, soc, current)
         return events
 
+    @staticmethod
+    def _bms_target(pack: Pack, cap: float, settings: Settings) -> float | None:
+        """The energy above the inverter's minimum by the BMS's own SoC."""
+        base = settings.inverter_min_soc
+        soc = pack.get("SOC") if pack.get("SOC") is not None else pack.soc
+        return cap * max(0.0, settings.scaled_soc(soc) - base) / (100.0 - base) if soc is not None else None
+
+    def _move_to_new_capacity(self, pack: Pack, now: float, settings: Settings) -> list[str]:
+        """Once, after the old measurements at full were dropped: the capacity and the energy change together. Energy
+        counted down from full started too high by the same as the capacity; a share of the capacity (calibrated or a
+        first guess) and the BMS-based energy start anew from the BMS. Counted up from the minimum it is right as it is.
+        It waits for a SoC to trust: the frozen one of a pack asleep, or awake with valid cells and settled."""
+        if self.cap_before is None or not pack.online(now):
+            return []
+        settled = pack.usable(now) and (self.awake_since is None or now - self.awake_since >= BMS_WAKE_HOLD_S)
+        if not (pack.soc and (settled or pack.sleeping)):
+            return []
+        before = self.usable_wh(pack, now, settings.inverter_min_soc, settings.scale_factor)
+        self.cap_before = None
+        cap = self.usable_wh(pack, now, settings.inverter_min_soc, settings.scale_factor)
+        self.bms_wh = self._bms_target(pack, cap, settings)
+        if self.energy_wh is not None and self.anchor == "full":
+            self.energy_wh = max(0.0, min(cap, self.energy_wh + cap - before))
+        elif self.energy_wh is not None and self.anchor in ("bms", "soc"):
+            self.energy_wh = self.bms_wh
+        return [f"usable capacity measured anew: {before / 1000:.2f} kWh above the minimum before, now {cap / 1000:.2f} kWh"]
+
     def _anchors(self, pack: Pack, now: float, settings: Settings, cap: float, soc: float, current: float) -> list[str]:
         # Full and the minimum are set by the engine when the inverter stops there. The cells only as a safety net:
         # below what the inverter should ever take, the pack is at its minimum whatever is counted.
@@ -273,8 +311,8 @@ class PackModel:
         pack that is in counts as full."""
         events: list[str] = []
         remaining, soc = pack.remaining_wh, pack.soc
-        if remaining and soc:
-            self._add_reading(remaining / (soc / 100.0), now, "full", self.nominal_wh(pack))
+        if remaining and soc and soc >= CAP_FULL_SOC:
+            self._add_reading(remaining / (soc / 100.0), now, "full", self.nominal_wh(pack), soc)
         sw = self.swing
         if sw and sw.get("from") == "empty" and not sw.get("learned", sw.get("ok") is False) and not sw.get("broken"):
             sw["learned"] = True

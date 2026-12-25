@@ -503,7 +503,7 @@ class Engine:
         if model is None or model.energy_wh is None:
             return None
         cap, _ = self.capacity_kwh(pack)
-        return model.energy_wh / 1000.0 + cap * self.settings.inverter_min_soc / 100.0
+        return min(cap, model.energy_wh / 1000.0 + cap * self.settings.inverter_min_soc / 100.0)
 
     def bms_smooth_kwh(self, pack: Pack) -> float | None:
         """On Predbat's scale: the smoothed BMS-based energy above the inverter's minimum plus the share below it."""
@@ -511,7 +511,7 @@ class Engine:
         if model is None or model.bms_wh is None:
             return None
         cap, _ = self.capacity_kwh(pack)
-        return model.bms_wh / 1000.0 + cap * self.settings.inverter_min_soc / 100.0
+        return min(cap, model.bms_wh / 1000.0 + cap * self.settings.inverter_min_soc / 100.0)
 
     def bms_energy_kwh(self, pack: Pack) -> float | None:
         """For comparison only: the BMS's own figure, its SoC brought to the inverter's scale, times the capacity."""
@@ -1666,7 +1666,7 @@ class Engine:
                     "capacity_source": source,
                     "bms_capacity_kwh": round(model.bms_estimate_wh / 1000.0, 2) if model.bms_estimate_wh else None,
                     "learned_capacity_kwh": round(model.learned_wh / 1000.0, 2) if model.learned_wh else None,
-                    "capacity_measured_at": (model.counted_capacity(now) or model.held_capacity(now) or {}).get("t"),
+                    "capacity_measured_at": (model.counted_capacity(now) or model.full_capacity(now) or {}).get("t"),
                     "capacity_readings": model.cap_readings[-20:],
                     "energy_kwh": round(self.energy_kwh(pack), 2) if model.energy_wh is not None else None,
                     "bms_energy_kwh": round(self.bms_energy_kwh(pack), 2) if self.bms_energy_kwh(pack) is not None else None,

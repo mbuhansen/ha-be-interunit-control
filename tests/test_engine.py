@@ -1022,6 +1022,34 @@ def test_a_low_pack_that_just_woke_is_not_full_but_is_once_charged_with_the_othe
     assert PACKS[1] in e.full_hold and _bms_figures(e, t)[0] == _bms_figures(e, t)[1]
 
 
+def test_an_update_at_full_moves_to_the_new_capacity_and_stays_at_100(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    packs = {p: {"soc": 99.0, "remaining": 14850.0} for p in PACKS}
+    t = _stop_at_full(e, T0 + 10, **packs)
+    e.save(t)
+    state = e.store.load("state")
+    for m in state["models"].values():  # as 0.12.12 left it
+        m["cap_readings"] = [{"t": T0 - d * 86400, "wh": 17160.0, "src": "full"} for d in (9, 3)]
+        m["bms_ratio"] = [15000.0] * 3
+        m["energy_wh"] = m["bms_wh"] = 17160 * 0.95
+    e.store.save("state", state)
+    e2 = Engine(Store(tmp_path), now=t + 10)
+    assert _bms_figures(e2, t + 11) == (51.48, 51.48)  # not heard yet: capacity and energy still belong together
+    feed(e2, t + 15, ctrl_soc=100.0, **packs)
+    run(e2, t + 15)
+    s = e2.snapshot(t + 15)["system"]
+    assert s["capacity_online_kwh"] == s["stored_bms_kwh"] == s["stored_kwh"] == 45.0
+
+
+def test_stored_energy_is_never_above_the_capacity(tmp_path):
+    e, _ = setup(tmp_path)
+    run(e, T0)
+    pack, m = e.packs[PACKS[0]], e.models[PACKS[0]]
+    m.energy_wh = m.bms_wh = 30000.0
+    assert e.energy_kwh(pack) == e.bms_smooth_kwh(pack) == e.capacity_kwh(pack)[0]
+
+
 def test_the_figures_stay_equal_between_the_ticks(tmp_path):
     e, _ = setup(tmp_path)
     run(e, T0)

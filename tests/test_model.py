@@ -268,41 +268,111 @@ def test_a_sleep_of_4_hours_counts_and_old_entries_from_4_hours_get_a_rate():
     assert m.last_balanced == T0 + 5.5 * 3600
 
 
-def _full_charge(m, s, t, remaining, soc=97.0):
+def _full_charge(m, s, t, remaining, soc=99.0):
     p = make(info(soc=soc, cell_min=4.09, cell_max=4.11, current=0.5, remaining=remaining), t)
     m.step(p, t, s)
     m.set_full(p, t, s)
     return p
 
 
-def test_capacity_measured_at_full_needs_two_that_agree_and_is_held():
+def test_capacity_at_full_is_the_median_of_the_last_five():
     s = Settings()
     m = PackModel()
-    p = _full_charge(m, s, T0, remaining=14550)  # 15.0 kWh
-    assert m.capacity(p, T0)[1] != "full"  # one reading alone does not count
-    _full_charge(m, s, T0 + 600, remaining=14600)  # the same full charge: updated, not a second reading
-    assert len(m.cap_readings) == 1
-    _full_charge(m, s, T0 + 86400, remaining=14700)  # the next day, within 3 %
-    cap, src = m.capacity(p, T0 + 86400)
-    assert src == "full" and abs(cap - 14700 / 0.97) < 1
-    _full_charge(m, s, T0 + 2 * 86400, remaining=21000)  # a stray high reading: no partner, ignored
-    assert abs(m.capacity(p, T0 + 2 * 86400)[0] - 14700 / 0.97) < 1
-    _full_charge(m, s, T0 + 3 * 86400, remaining=14000)  # lower: the max is held
-    assert abs(m.capacity(p, T0 + 3 * 86400)[0] - 14700 / 0.97) < 1
-
-
-def test_held_capacity_follows_ageing_down_after_180_days():
-    m = PackModel()
+    p = _full_charge(m, s, T0, remaining=14850)  # 15.0 kWh
+    assert m.capacity(p, T0) == (15000.0, "full")
+    _full_charge(m, s, T0 + 600, remaining=14751)  # the same full charge: updated, not a second reading
+    assert len(m.cap_readings) == 1 and m.capacity(p, T0 + 600)[0] == 14900.0
     day = 86400
-    m.cap_readings = [
-        {"t": T0, "wh": 15000.0, "src": "full"},
-        {"t": T0 + day, "wh": 14950.0, "src": "full"},
-        {"t": T0 + 150 * day, "wh": 14500.0, "src": "full"},
-        {"t": T0 + 151 * day, "wh": 14480.0, "src": "counted"},
-    ]
-    assert m.held_capacity(T0 + 170 * day)["wh"] == 15000.0
-    held = m.held_capacity(T0 + 200 * day)  # the first two are older than 180 days now
-    assert held["wh"] == 14500.0 and held["src"] == "full"
+    two = PackModel(m.to_dict())
+    _full_charge(two, s, T0 + day, remaining=15600 * 0.99)
+    assert two.capacity(p, T0 + day)[0] == 14900.0  # of two the lowest
+    for i, wh in enumerate((15100, 17160, 15000, 14800), 1):  # a stray high one does not come through
+        _full_charge(m, s, T0 + i * day, remaining=wh * 0.99)
+    assert abs(m.capacity(p, T0 + 4 * day)[0] - 15000) < 1
+    for i in range(5, 8):  # it follows the pack down
+        _full_charge(m, s, T0 + i * day, remaining=14000 * 0.99)
+    assert abs(m.capacity(p, T0 + 7 * day)[0] - 14000) < 1
+    assert m.full_capacity(T0 + 200 * day) is None  # too old
+
+
+def test_capacity_is_not_measured_at_full_below_98():
+    s = Settings()
+    m = PackModel()
+    p = _full_charge(m, s, T0, remaining=14700, soc=89.5)  # the SoC lags: it would give 16.4 kWh
+    assert m.cap_readings == [] and m.capacity(p, T0)[1] != "full"
+    _full_charge(m, s, T0 + 60, remaining=14700, soc=97.5)
+    assert m.cap_readings == []
+    _full_charge(m, s, T0 + 120, remaining=14700, soc=98.0)
+    assert m.capacity(p, T0 + 120) == (15000.0, "full")
+
+
+def test_a_counted_capacity_comes_before_the_bms_at_full():
+    s = Settings()
+    m = PackModel()
+    p = _full_charge(m, s, T0, remaining=14850)
+    m._add_reading(13300.0, T0 + 60, "counted", 22040.0)
+    assert m.capacity(p, T0 + 60) == (14000.0, "counted")
+
+
+def _old_state(**kw):
+    """As saved by 0.12.12: the measurements at full have no SoC."""
+    readings = [{"t": T0 - 8 * 86400, "wh": 17160.0, "src": "full"}, {"t": T0 - 3 * 86400, "wh": 17000.0, "src": "full"},
+                {"t": T0 - 86400, "wh": 14960.0, "src": "full"}]
+    return {"cap_readings": readings, "bms_ratio": [15000.0] * 3, "anchor": "full",
+            "energy_wh": 17160 * 0.95 - 7000, "bms_wh": 9000.0} | kw
+
+
+def test_old_measurements_are_dropped_and_the_energy_moves_with_the_capacity_once():
+    s = Settings()
+    m = PackModel(PackModel(_old_state()).to_dict())  # saved again before the pack was heard
+    assert m.cap_readings == [] and m.cap_before == 17160.0
+    p = make(info(soc=52.0))
+    assert m.capacity(p, T0) == (17160.0, "full")  # not before the energy is moved too
+    events = m.step(p, T0, s)
+    assert m.capacity(p, T0) == (15000.0, "bms") and any("measured anew" in e for e in events)
+    assert abs(m.energy_wh - (15000 * 0.95 - 7000)) < 1  # what was taken out since full stays
+    assert abs(m.bms_wh - 15000 * 0.47) < 1
+    energy = m.energy_wh
+    m2 = PackModel(m.to_dict())
+    m2.step(p, T0 + 5, s)
+    assert m2.cap_before is None and abs(m2.energy_wh - energy) < 1
+
+
+def test_the_move_to_the_new_capacity_waits_for_a_soc_to_trust():
+    s = Settings()
+    m = PackModel(_old_state())
+    m.step(make(info(soc=0.0, cell_min=0.0, cell_max=0.0)), T0, s)  # an emulator that just started
+    assert m.cap_before == 17160.0 and m.bms_wh == 9000.0
+    m.awake_since = T0
+    m.step(make(info(soc=20.0)), T0 + 5, s)  # the SoC often jumps just after waking
+    assert m.cap_before == 17160.0
+    m.step(make(info(soc=52.0), T0 + 600), T0 + 600, s)
+    assert m.cap_before is None and abs(m.bms_wh - 15000 * 0.47) < 1
+
+
+def test_calibrated_energy_moves_with_the_capacity_also_on_the_controllers_scale():
+    m = PackModel(_old_state(anchor="bms", energy_wh=17160 * 0.47))
+    m.step(make(info(soc=52.0)), T0, Settings())
+    assert abs(m.energy_wh - 15000 * 0.47) < 1
+    s = Settings(controller_min_soc=-5.0)
+    m = PackModel(_old_state(energy_wh=17160 * 1.05 * 0.95 - 7000))
+    m.step(make(info(soc=52.0)), T0, s)
+    assert abs(m.energy_wh - (15000 * 1.05 * 0.95 - 7000)) < 1
+
+
+def test_dropping_old_measurements_asleep_from_the_minimum_and_with_a_counted_one():
+    s = Settings()
+    asleep = PackModel(_old_state(bms_wh=16000.0))
+    p = make(info(soc=96.0, balancing="Active", bms="STANDBY"))
+    asleep.step(p, T0, s)
+    assert abs(asleep.bms_wh - 15000 * 0.91) < 1
+    low = PackModel(_old_state(anchor="empty", energy_wh=3000.0))  # counted up from the minimum: not from the capacity
+    low.step(make(info(soc=30.0)), T0, s)
+    assert low.energy_wh == 3000.0
+    state = _old_state()
+    state["cap_readings"].append({"t": T0 - 3600, "wh": 14250.0, "src": "counted"})
+    counted = PackModel(state)
+    assert counted.cap_before is None and [r["src"] for r in counted.cap_readings] == ["counted"]
 
 
 def test_a_short_restart_is_counted_across():

@@ -29,7 +29,8 @@ Status: first version, not yet run live.
 - **Usable capacity** per pack is learned from the energy that actually went into or out of it between the two fixed
   points, either way, with any number of charges and pauses between, over days if need be. The highest counted value
   of the last 180 days that a second one confirms (within 3 %) is held, else the latest one. Until the first count
-  the BMS estimate is shown as preliminary. A gap in the data over 10 minutes gives no count. A
+  the BMS's own energy at full is used: the median of the last 5 full charges where its SoC was 98 % or more. Before
+  that the BMS estimate is shown as preliminary. A gap in the data over 10 minutes gives no count. A
   minimum raised to hold the battery, or in the cold, is never a fixed point: the counting just goes on.
 - **Stored energy**: each pack's own DC power is integrated 1:1 (the charge and discharge losses are Predbat's, so
   they are not counted twice). Between the fixed points nothing else moves it, so a jump in the BMS's SoC never

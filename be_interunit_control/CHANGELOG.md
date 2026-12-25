@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.13
+
+- Fixed: the usable capacity measured by the BMS at full came out too high (about 49 kWh where the inverter and the
+  BMSs agree on about 45). The highest measurement was held, and one taken while the BMS's SoC lagged behind its energy
+  was too high. It is now the median of the last 5 full charges, measured only at a BMS SoC of 98 % or more. A capacity
+  counted between full and the inverter's minimum still comes first.
+- The old measurements at full are dropped at the update. Until the next full charge (or as long as
+  a pack stays below 98 % there) the BMS estimate is used. The stored energy counted down from full is moved with the
+  capacity; a calibrated one and the BMS-based one start anew from the BMS.
+
 ## 0.12.12
 
 - Stored energy (BMS) now equals the online capacity while the inverter is stopped at its maximum, so Predbat sees
