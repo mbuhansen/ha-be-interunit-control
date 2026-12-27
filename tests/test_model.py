@@ -164,6 +164,43 @@ def test_delta_measured_only_near_full_at_rest():
     assert m.delta_daily[0]["mv"] == 18.0
 
 
+def test_the_daily_delta_is_the_one_at_the_highest_soc():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=96, cell_min=4.10, cell_max=4.106))
+    t = _feed(m, p, s, T0, 11, soc=96, cell_min=4.10, cell_max=4.106)
+    t = _feed(m, p, s, t, 22, soc=92, cell_min=4.05, cell_max=4.076)  # discharged: a larger delta at a lower SoC
+    assert [(d["mv"], d["soc"]) for d in m.delta_daily] == [(6.0, 96)]
+    t = _feed(m, p, s, t, 11, soc=96, cell_min=4.10, cell_max=4.108)  # the same SoC: the latest
+    assert [d["mv"] for d in m.delta_daily] == [8.0]
+    t = _feed(m, p, s, t, 11, soc=98, cell_min=4.10, cell_max=4.112)
+    assert [(d["mv"], d["soc"]) for d in m.delta_daily] == [(12.0, 98)]
+
+
+def test_a_stored_delta_without_a_soc_is_replaced():
+    m = PackModel()
+    m._store_delta(16.0, 91.0, T0)
+    del m.delta_daily[0]["soc"]  # as saved by 0.12.14
+    assert m._store_delta(6.0, 90.5, T0 + 60)
+    assert [d["mv"] for d in m.delta_daily] == [6.0]
+
+
+def test_the_delta_after_a_short_balancing_counts_for_the_need():
+    s = Settings()
+    m = PackModel({"last_balanced": T0 - 2 * 86400, "delta_daily": [{"date": "a", "mv": 16.0, "t": T0 - 86400}]})
+    assert m.need(s, T0)[0] == "watch"
+    p = make(info(soc=97, cell_min=4.10, cell_max=4.112))
+    t = _feed(m, p, s, T0, 11, soc=97, cell_min=4.10, cell_max=4.112)  # 12 mV before it
+    t = _feed(m, p, s, t, 35, soc=97, cell_min=4.10, cell_max=4.112, balancing="Active", bms="STANDBY")
+    # 6 mV after it, at a lower SoC, and the current is over the limit in between: no 10 minutes at rest in a row
+    t = _feed(m, p, s, t, 5, soc=96, cell_min=4.10, cell_max=4.106)
+    t = _feed(m, p, s, t, 2, soc=96, cell_min=4.10, cell_max=4.106, current=8.0)
+    _feed(m, p, s, t, 5, soc=96, cell_min=4.10, cell_max=4.106)
+    assert m.last_balanced == T0 - 2 * 86400  # too short to count as a balancing
+    assert [d["mv"] for d in m.delta_daily] == [16.0, 6.0]
+    assert m.need(s, t)[0] == "ok"
+
+
 def test_need_levels():
     s = Settings()
     m = PackModel()

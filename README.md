@@ -58,8 +58,8 @@ Status: first version, not yet run live.
   reserve, not 0. The energy above the minimum is an attribute and is shown in the app. If the controller scales its
   SoC from something else than 0 % (the setting *Controller SoC minimum*), the BMS's capacity and SoC are brought to
   that scale. Without a pack in, the figures are unknown, never 0.
-- **Balancing need**: the cell delta measured near full (SoC > 90 %, current < 5 A, median over 10 minutes, once a
-  day). *Watch* at 10 mV, *needed* at 15 mV (2 of the last 3), or after 90 days.
+- **Balancing need**: the cell delta measured near full (SoC > 90 %, current < 5 A, median over 10 minutes). One
+  a day is kept, the one at the highest SoC; the delta just after a balancing counts too. *Watch* at 10 mV, *needed* at 15 mV (2 of the last 3), or after 90 days.
 - **Balancing window**: the balancing time (8–24 hours, 12 by default) in which the other packs cover everything Predbat expects to take
   out, with 20 % margin. The prices come from Open Spot Forecast's `get_forecast` action (7 days; Predbat's rates
   if it gives nothing). The whole week is searched, because weekends are usually cheapest: the plan goes to the

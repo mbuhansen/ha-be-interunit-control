@@ -74,7 +74,7 @@ class PackModel:
         self.anchor_at: float | None = s.get("anchor_at")
         # Energy counted since the last anchor: {"from": "full"/"empty", "net_wh", "t", "broken", "learned"}
         self.swing: dict[str, Any] | None = s.get("swing")
-        self.delta_run: list[list[float]] = []  # not kept over a restart: old samples must not mix with new
+        self.delta_run: list[list[float]] = []  # [time, mV, SoC]; not kept over a restart: old samples must not mix with new
         self.delta_daily: list[dict[str, Any]] = list(s.get("delta_daily", []))
         self.last_balanced: float | None = s.get("last_balanced")
         self.balancing_log: list[dict[str, Any]] = list(s.get("balancing_log", []))
@@ -375,17 +375,30 @@ class PackModel:
             return []
         if self.delta_run and now - self.delta_run[-1][0] > DELTA_GAP_S:
             self.delta_run = []  # the emulator went quiet: start the run again
-        self.delta_run.append([now, delta])
+        self.delta_run.append([now, delta, soc])
         span = now - self.delta_run[0][0]
         if span >= settings.measure_minutes * 60.0 and len(self.delta_run) >= 5:
-            value = round(median(v for _, v in self.delta_run), 1)
+            value = round(median(r[1] for r in self.delta_run), 1)
+            at_soc = round(median(r[2] for r in self.delta_run), 1)
             self.delta_run = []
-            day = _today(now)
-            self.delta_daily = [d for d in self.delta_daily if d["date"] != day]
-            self.delta_daily.append({"date": day, "mv": value, "t": now})
-            self.delta_daily = self.delta_daily[-DAILY_KEPT:]
-            return [f"delta near full measured: {value:.0f} mV"]
+            if self._store_delta(value, at_soc, now):
+                return [f"delta near full measured: {value:.0f} mV at {at_soc:g} %"]
         return []
+
+    def _store_delta(self, value: float, soc: float, now: float) -> bool:
+        """Keep one delta a day: the one at the highest SoC, the latest of equals. The delta grows as the pack is
+        discharged from full, so a later one at a lower SoC says less. One from before the pack last slept is always
+        replaced: the balancing has changed it."""
+        day = _today(now)
+        old = next((d for d in self.delta_daily if d["date"] == day), None)
+        if old is not None and old.get("soc") is not None and soc < old["soc"]:
+            woke = self.balancing_log[-1].get("end", 0.0) if self.balancing_log else 0.0
+            if old.get("t", 0.0) > woke:
+                return False
+        self.delta_daily = [d for d in self.delta_daily if d["date"] != day]
+        self.delta_daily.append({"date": day, "mv": value, "t": now, "soc": soc})
+        self.delta_daily = self.delta_daily[-DAILY_KEPT:]
+        return True
 
     def _measure_edges(self, pack: Pack, now: float, settings: Settings, soc: float, current: float) -> list[str]:
         """The live delta just before a balancing and just after it: how fast does a balancing bring it down?"""
@@ -407,6 +420,7 @@ class PackModel:
         if len(self.wake_run) >= EDGE_MIN_SAMPLES and now - self.wake_at >= EDGE_S:
             value = round(median(self.wake_run), 1)
             self.wake_at, self.wake_run = None, []
+            self._store_delta(value, soc, now)  # it counts for the need too, also after a short sleep
             if self.balancing_log and self.balancing_log[-1].get("delta_end") is None:
                 entry = self.balancing_log[-1]
                 entry["delta_end"] = value

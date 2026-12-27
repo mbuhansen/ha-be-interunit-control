@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.15
+
+- Fixed: a pack could be sent to balance on a misleading cell delta. The last measurement of the day was kept, also when
+  it was taken while the pack was discharged toward the SoC limit, where the delta is larger. The day's measurement at
+  the highest SoC is now kept (the latest of equals), and one from before a balancing is always replaced after it.
+- The delta measured in the first 10 minutes after a balancing now counts for the balancing need, also after a balancing
+  too short to count as one. It was only used for the mV/h rate.
+
 ## 0.12.14
 
 - The overview shows the stored energy above the inverter's minimum, from the BMS-based figure Predbat uses, and
