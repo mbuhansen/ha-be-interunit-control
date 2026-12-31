@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.16
+
+- Fixed: the usable capacity could drop by more than 1 kWh after a full charge. When a BMS's SoC jumps up near full, its
+  remaining energy can follow most of an hour later, and the capacity was measured from the two in between. It is now
+  measured only once they agree. If they do not within 2 hours, or before the pack is discharged, that full charge
+  is not used.
+- Measurements at full from before this version that are more than 5 % below the highest of them are dropped at the
+  update, and the stored energy is moved with the capacity.
+
 ## 0.12.15
 
 - Fixed: a pack could be sent to balance on a misleading cell delta. The last measurement of the day was kept, also when

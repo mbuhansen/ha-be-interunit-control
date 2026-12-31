@@ -337,10 +337,10 @@ def test_capacity_is_not_measured_at_full_below_98():
     m = PackModel()
     p = _full_charge(m, s, T0, remaining=14700, soc=89.5)  # the SoC lags: it would give 16.4 kWh
     assert m.cap_readings == [] and m.capacity(p, T0)[1] != "full"
-    _full_charge(m, s, T0 + 60, remaining=14700, soc=97.5)
+    _full_charge(m, s, T0 + 86400, remaining=14700, soc=97.5)
     assert m.cap_readings == []
-    _full_charge(m, s, T0 + 120, remaining=14700, soc=98.0)
-    assert m.capacity(p, T0 + 120) == (15000.0, "full")
+    _full_charge(m, s, T0 + 2 * 86400, remaining=14700, soc=98.0)
+    assert m.capacity(p, T0 + 2 * 86400) == (15000.0, "full")
 
 
 def test_a_counted_capacity_comes_before_the_bms_at_full():
@@ -495,3 +495,89 @@ def test_bms_energy_is_held_while_asleep_and_just_after_waking_and_set_at_the_st
     assert m.bms_wh == m.energy_wh
     m.set_empty(p, t, s)
     assert m.bms_wh == m.energy_wh == 0.0
+
+
+def _bms(m, p, s, t, minutes, soc, remaining, **kw):
+    """Minutes with the BMS at this SoC and remaining energy. Returns the time after and the messages."""
+    said = []
+    for _ in range(minutes):
+        p.update_info(info(soc=soc, remaining=remaining, **kw), t)
+        said += m.step(p, t, s)
+        t += 60
+    return t, said
+
+
+def _soc_jumped_at_full(m, s):
+    """28 Dec 2026: from 92.5 to 100 % at once, the remaining energy stays at 14.04 kWh, the inverter stops."""
+    p = make(info(soc=92.5, remaining=14040))
+    t, _ = _bms(m, p, s, T0, 30, 92.5, 14040)
+    t, _ = _bms(m, p, s, t, 3, 100, 14040)
+    return p, t, m.set_full(p, t, s)
+
+
+def test_capacity_at_full_waits_until_the_remaining_energy_has_followed_the_soc():
+    s = Settings()
+    m = PackModel()
+    m._add_reading(15790.0, T0 - 86400, "full", 22040.0, 99.0)
+    p, t, said = _soc_jumped_at_full(m, s)
+    assert any("not measured yet" in e for e in said)
+    assert len(m.cap_readings) == 1 and m.capacity(p, t) == (15790.0, "full")
+    t, _ = _bms(m, p, s, t, 80, 100, 14040)  # longer than the hour compared: still not taken
+    assert len(m.cap_readings) == 1
+    m = PackModel(m.to_dict())  # a restart while it waits
+    for remaining in (14400, 14900, 15200, 15400):  # it follows: not measured on the way
+        t, _ = _bms(m, p, s, t, 1, 100, remaining)
+    assert len(m.cap_readings) == 1
+    t, said = _bms(m, p, s, t, 8, 100, 15480)
+    assert [r["wh"] for r in m.cap_readings] == [15790.0, 15480.0] and m.full_wait is None
+    assert sum("capacity measured at full" in e for e in said) == 1
+    assert abs(m.energy_wh - 15480 * 0.95) < 1 and abs(m.bms_wh - 15480 * 0.95) < 1  # moved with the capacity
+
+
+def test_capacity_at_full_is_skipped_when_the_bms_does_not_settle():
+    s = Settings()
+    m = PackModel()
+    p, t, _ = _soc_jumped_at_full(m, s)
+    _bms(m, p, s, t, 125, 100, 14040)  # 2 hours
+    assert m.cap_readings == [] and m.full_wait is None
+
+    m = PackModel()
+    p, t, _ = _soc_jumped_at_full(m, s)
+    _, said = _bms(m, p, s, t, 10, 100, 14040, current=-5.0)  # discharged
+    assert m.cap_readings == [] and m.full_wait is None
+    assert sum("did not follow" in e for e in said) == 1
+
+    m = PackModel()
+    p, t, _ = _soc_jumped_at_full(m, s)
+    _bms(m, p, s, t, 1, 100, 14040, balancing="Active", bms="STANDBY")  # sent to balance
+    assert m.cap_readings == [] and m.full_wait is None
+
+
+def test_capacity_at_full_is_measured_at_once_after_a_normal_charge():
+    s = Settings()
+    m = PackModel()
+    p = make(info(soc=60, remaining=9300))
+    t = T0
+    for i in range(81):  # 60 to 100 % in steps of 0.5, a minute each
+        t, _ = _bms(m, p, s, t, 1, 60 + i * 0.5, 9300 + i * 77.5)
+    m.set_full(p, t, s)
+    assert [r["wh"] for r in m.cap_readings] == [15500.0] and m.full_wait is None
+
+
+def test_a_too_low_measurement_from_before_the_check_is_dropped_once():
+    """Battery 2 as saved by 0.12.15."""
+    s = Settings(controller_min_soc=-5.0)
+    state = {"cap_readings": [{"t": T0 - 86400, "wh": 15790.0, "src": "full", "soc": 99.0},
+                              {"t": T0, "wh": 14040.0, "src": "full", "soc": 100.0}],
+             "bms_ratio": [15000.0] * 3, "anchor": "full", "energy_wh": 14040 * 1.05 * 0.95 - 3000, "bms_wh": 9000.0}
+    m = PackModel(PackModel(state).to_dict())
+    p = make(info(soc=75.0), T0 + 60)
+    assert m.cap_before == 14040.0  # not before the energy is moved too
+    m.step(p, T0 + 60, s)
+    assert [r["wh"] for r in m.cap_readings] == [15790.0]
+    assert abs(m.capacity(p, T0 + 60, factor=1.05)[0] - 15790 * 1.05) < 1
+    assert abs(m.energy_wh - (15790 * 1.05 * 0.95 - 3000)) < 1
+    # measured with the check, one this low stays
+    m._add_reading(14040.0, T0 + 86400, "full", 22040.0, 100.0)
+    again = PackModel(m.to_dict())
+    assert len(again.cap_readings) == 2 and again.cap_before is None
